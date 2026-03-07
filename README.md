@@ -1,4 +1,4 @@
-📥 IMAGINTED - Vinted Image Grabber
+📥 IMAGINTED - Vinted Image Grabber (Userscript)
 
 
 
@@ -67,4 +67,5 @@ Distributed under the MIT License. Free to use, modify, and share.
 
 
 \- 0ctop3dus - granadiandalusian live style!
+
 
