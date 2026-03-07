@@ -1,8 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" version="1.1" width="529" height="546" viewBox="0 0 529 546">  
-  <g stroke-linecap="butt" stroke="black" stroke-width="12" stroke-linejoin="round">  
-    <path style="opacity:1" fill="#00757c" d="M200 32H328V120H348L264 300 180 120H200Z" stroke-linecap="square" />  
-  </g>  
-  <g stroke-linecap="square" stroke="black" stroke-width="12" stroke-linejoin="round">  
-    <path style="opacity:1" fill="#00757c" d="M40 120H140L264 386 388 120H486L298 516H230Z" />  
-  </g>  
+<svg xmlns="http://www.w3.org/2000/svg" version="1.1" width="529" height="546">
+	<g stroke-linecap="butt" stroke="black" stroke-width="12" stroke-linejoin="round">
+		<path style="opacity:1" fill="#00757c" d="M200 32H328V120H348L264 300 180 120H200 200Z" stroke-linecap="square" />
+	</g>
+	<g stroke-linecap="square" stroke="black" stroke-width="12" stroke-linejoin="round">
+		<path style="opacity:1" fill="#00757c" d="M40 120H140L264 386 388 120H486L298 516H230Z" />
+	</g>
 </svg>
