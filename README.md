@@ -1,3 +1,9 @@
+<p align="center">  
+  <img src="logo.svg" width="160" height="160" alt="Imaginted Logo">  
+</p>  
+  
+<h1 align="center">Imaginted - Vinted Image Grabber</h1>
+
 📥 IMAGINTED - Vinted Image Grabber (Userscript)
 
 
@@ -67,5 +73,6 @@ Distributed under the MIT License. Free to use, modify, and share.
 
 
 \- 0ctop3dus - granadiandalusian live style!
+
 
 
