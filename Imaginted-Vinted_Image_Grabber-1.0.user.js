@@ -725,14 +725,21 @@
       return parts.length > 0 ? parts.join(', ') : null;
     }
     if (typeof rawVal === 'object') {
-      const direct =
-        formatAttributeValue(rawVal.title) ||
-        formatAttributeValue(rawVal.name) ||
-        formatAttributeValue(rawVal.label) ||
-        formatAttributeValue(rawVal.text) ||
-        formatAttributeValue(rawVal.value) ||
-        formatAttributeValue(rawVal.values);
-      if (direct) return direct;
+      const entityKeys = ['title', 'name', 'label', 'text', 'value', 'values'];
+      for (const k of entityKeys) {
+        if (Object.prototype.hasOwnProperty.call(rawVal, k)) {
+          const direct = formatAttributeValue(rawVal[k]);
+          if (direct) return direct;
+        }
+      }
+      // Structured Vinted entity/DTO with an empty display label (e.g. emptybrand) must not leak internal metadata
+      if (
+        entityKeys.some((k) => Object.prototype.hasOwnProperty.call(rawVal, k)) ||
+        Object.prototype.hasOwnProperty.call(rawVal, 'slug') ||
+        Object.prototype.hasOwnProperty.call(rawVal, 'path')
+      ) {
+        return null;
+      }
 
       // Handle plain measurement/dimension maps such as { width: "20 cm", height: "30 cm" }
       const entries = Object.entries(rawVal)
@@ -814,6 +821,15 @@
     );
   }
 
+  const ROOT_BREADCRUMB_IGNORE = new Set([
+    'home', 'vinted', 'acasa', 'accueil', 'startseite', 'inicio', 'pagina principale', 'start',
+  ]);
+
+  function filterRootBreadcrumbs(parts) {
+    if (!Array.isArray(parts) || parts.length <= 1) return parts || [];
+    return ROOT_BREADCRUMB_IGNORE.has(normalizeAttrKey(parts[0])) ? parts.slice(1) : parts;
+  }
+
   function extractCategoryPath(rawItem) {
     if (!rawItem || typeof rawItem !== 'object') return null;
     if (typeof rawItem.catalog_branch_title === 'string' && rawItem.catalog_branch_title.trim()) {
@@ -822,7 +838,7 @@
     const breadcrumbSources = [rawItem.breadcrumbs, rawItem.category_path, rawItem.catalog_path];
     for (const src of breadcrumbSources) {
       if (Array.isArray(src) && src.length > 0) {
-        const names = src.map((b) => formatAttributeValue(b)).filter(Boolean);
+        const names = filterRootBreadcrumbs(src.map((b) => formatAttributeValue(b)).filter(Boolean));
         if (names.length > 0) return names.join(' > ');
       } else if (typeof src === 'string' && src.trim()) {
         return src.trim();
@@ -922,18 +938,27 @@
     for (const arr of attrArrays) {
       for (const entry of arr) {
         if (!entry || typeof entry !== 'object') continue;
+        // 2026 RSC Flight nests { code, data: { title, value }, type }
+        const payload = entry.data && typeof entry.data === 'object' ? entry.data : entry;
+        const code = entry.code || payload.code || '';
         const key =
+          formatAttributeValue(payload.title) ||
+          formatAttributeValue(payload.label) ||
+          formatAttributeValue(payload.name) ||
           formatAttributeValue(entry.title) ||
           formatAttributeValue(entry.label) ||
           formatAttributeValue(entry.name) ||
-          formatCodeAsTitle(entry.code);
+          formatCodeAsTitle(code);
         const value =
+          formatAttributeValue(payload.values) ||
+          formatAttributeValue(payload.value) ||
+          formatAttributeValue(payload.display_value) ||
           formatAttributeValue(entry.values) ||
           formatAttributeValue(entry.value) ||
           formatAttributeValue(entry.display_value);
         if (!key || !value) continue;
 
-        const canonical = getCanonicalField(key, entry.code || '');
+        const canonical = getCanonicalField(key, code);
         if (canonical === 'brand') {
           if (!brand) brand = value;
           continue;
@@ -956,7 +981,7 @@
         }
         if (isCoreField(canonical)) continue;
 
-        rawDynamicAttrs.push({ key, value, canonical, code: entry.code || '' });
+        rawDynamicAttrs.push({ key, value, canonical, code });
       }
     }
 
@@ -1020,7 +1045,113 @@
   }
 
   /**
-   * Search parsed Flight chunks for the item matching `targetItemId`.
+   * Collect rich metadata from 2026 Next.js RSC Flight plugins keyed by `"item_id": targetItemId`.
+   */
+  function parsePluginsFromFlightChunks(stream, targetItemId) {
+    if (!stream || !targetItemId) return null;
+    const escapedId = String(targetItemId).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const itemIdRegex = new RegExp(`"item_id"\\s*:\\s*(?:${escapedId}(?=\\s*[,}])|"${escapedId}")`, 'g');
+
+    const pluginMerged = {
+      id: String(targetItemId),
+      attributes: [],
+      photos: [],
+      user: {},
+    };
+    let foundAny = false;
+    const visitedStarts = new Set();
+
+    let match;
+    while ((match = itemIdRegex.exec(stream)) !== null) {
+      const starts = findEnclosingObjectStarts(stream, match.index, 6);
+      for (const startIdx of starts) {
+        if (visitedStarts.has(startIdx)) continue;
+        const jsonSlice = extractBalancedJsonObject(stream, startIdx);
+        if (!jsonSlice) continue;
+        let parsed;
+        try {
+          parsed = JSON.parse(jsonSlice);
+        } catch {
+          continue;
+        }
+        if (!parsed || typeof parsed !== 'object') continue;
+
+        // Unwrap either `{ name, type, data: { item_id, ... } }` or `{ data: { name, type, data: { item_id, ... } } }`
+        const pluginObj =
+          parsed.data && typeof parsed.data === 'object' && (parsed.data.name || parsed.data.type) && parsed.data.data
+            ? parsed.data
+            : parsed;
+        const pluginName = pluginObj.name || pluginObj.type || '';
+        const pluginData =
+          pluginObj.data && typeof pluginObj.data === 'object' && !Array.isArray(pluginObj.data)
+            ? pluginObj.data
+            : pluginObj;
+
+        if (!pluginData || String(pluginData.item_id) !== String(targetItemId)) continue;
+        visitedStarts.add(startIdx);
+        foundAny = true;
+
+        if ((pluginName === 'attributes' || Array.isArray(pluginData.attributes)) && Array.isArray(pluginData.attributes)) {
+          pluginMerged.attributes.push(...pluginData.attributes);
+        }
+        if ((pluginName === 'description' || typeof pluginData.description === 'string') && !pluginMerged.description && typeof pluginData.description === 'string') {
+          pluginMerged.description = pluginData.description;
+        }
+        if (pluginName === 'make_offer' || pluginName === 'gallery' || pluginData.price || Array.isArray(pluginData.photos)) {
+          if (!pluginMerged.title && typeof pluginData.title === 'string') pluginMerged.title = pluginData.title;
+          if (!pluginMerged.price && pluginData.price != null) pluginMerged.price = pluginData.price;
+          if (!pluginMerged.seller_id && pluginData.seller_id != null) pluginMerged.seller_id = pluginData.seller_id;
+          if (pluginMerged.photos.length === 0 && Array.isArray(pluginData.photos) && pluginData.photos.length > 0) {
+            pluginMerged.photos = pluginData.photos;
+          }
+        }
+        if ((pluginName === 'breadcrumbs' || Array.isArray(pluginData.breadcrumbs)) && !pluginMerged.breadcrumbs && Array.isArray(pluginData.breadcrumbs)) {
+          pluginMerged.breadcrumbs = pluginData.breadcrumbs;
+        }
+        if (pluginName === 'user_info_header' || (pluginData.name && pluginData.seller_id != null)) {
+          if (!pluginMerged.user.id && pluginData.seller_id != null) pluginMerged.user.id = pluginData.seller_id;
+          if (!pluginMerged.user.login && typeof pluginData.name === 'string') pluginMerged.user.login = pluginData.name;
+          if (!pluginMerged.user.photo && pluginData.photo) pluginMerged.user.photo = pluginData.photo;
+          if (!pluginMerged.location && Array.isArray(pluginData.user_info)) {
+            const locEntry = pluginData.user_info.find(
+              (info) =>
+                info &&
+                typeof info.text === 'string' &&
+                (info.key === 'location' || /location|pin/i.test(info.icon || ''))
+            );
+            if (locEntry) pluginMerged.location = locEntry.text;
+          }
+        }
+        break;
+      }
+    }
+
+    return foundAny ? pluginMerged : null;
+  }
+
+  function mergeRawFlightCandidate(target, src) {
+    if (!src || typeof src !== 'object') return;
+    for (const [k, v] of Object.entries(src)) {
+      if (v == null || (typeof v === 'string' && v.startsWith('$'))) continue;
+      if (k === 'photos') {
+        if ((!Array.isArray(target.photos) || target.photos.length === 0) && Array.isArray(v) && v.length > 0) {
+          target.photos = v;
+        }
+      } else if (k === 'attributes' || k === 'item_attributes') {
+        if (Array.isArray(v) && v.length > 0) {
+          target[k] = Array.isArray(target[k]) ? [...target[k], ...v] : [...v];
+        }
+      } else if (k === 'user' && typeof v === 'object') {
+        target.user = { ...(target.user || {}), ...v };
+      } else if (target[k] == null || target[k] === '') {
+        target[k] = v;
+      }
+    }
+  }
+
+  /**
+   * Search parsed Flight chunks for the item matching `targetItemId`, merging both
+   * `"id"` item objects and 2026 RSC `"item_id"` sidebar/content plugins.
    */
   function parseItemFromFlightChunks(chunks, targetItemId) {
     if (!Array.isArray(chunks) || chunks.length === 0 || !targetItemId) return null;
@@ -1028,7 +1159,8 @@
     const escapedId = String(targetItemId).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const idRegex = new RegExp(`"id"\\s*:\\s*(?:${escapedId}(?=\\s*[,}])|"${escapedId}")`, 'g');
 
-    let bestMatch = null;
+    const mergedRaw = {};
+    let hasPrimaryMatch = false;
     let match;
     while ((match = idRegex.exec(stream)) !== null) {
       const starts = findEnclosingObjectStarts(stream, match.index, 6);
@@ -1043,16 +1175,11 @@
               candidate &&
               typeof candidate === 'object' &&
               String(candidate.id) === String(targetItemId) &&
-              (Array.isArray(candidate.photos) || (candidate.title && candidate.user))
+              (Array.isArray(candidate.photos) || candidate.title || candidate.user || candidate.price)
             ) {
-              const normalized = normalizeVintedItem(candidate, 'next_f');
-              if (!bestMatch || normalized.photos.length > bestMatch.photos.length) {
-                bestMatch = normalized;
-              }
+              hasPrimaryMatch = true;
+              mergeRawFlightCandidate(mergedRaw, candidate);
             }
-          }
-          if (bestMatch && bestMatch.photos.length > 0) {
-            return bestMatch;
           }
         } catch {
           // Ignore partial/non-JSON slices and inspect outer enclosing objects
@@ -1060,7 +1187,20 @@
       }
     }
 
-    return bestMatch;
+    const pluginData = parsePluginsFromFlightChunks(stream, targetItemId);
+    if (pluginData) {
+      mergeRawFlightCandidate(mergedRaw, pluginData);
+    }
+
+    if (!hasPrimaryMatch && !pluginData) return null;
+    const normalized = normalizeVintedItem(mergedRaw, 'next_f');
+    if (
+      !normalized ||
+      (normalized.photos.length === 0 && !normalized.title && normalized.attributes.length === 0)
+    ) {
+      return null;
+    }
+    return normalized;
   }
 
   /**
@@ -1295,6 +1435,84 @@
   }
 
   /**
+   * Resolve the distinct (label, value) element pair for a single Vinted attribute row.
+   * Handles both legacy `.details-list__item-title` + `.details-list__item-value` rows
+   * and 2026 two-column rows where BOTH columns use `class="details-list__item-value"`.
+   */
+  function resolveAttributeRowElements(row) {
+    if (!row) return { labelEl: null, valueEl: null };
+    const testId = row.getAttribute?.('data-testid') || '';
+    const q = (s) => (typeof row.querySelector === 'function' ? row.querySelector(s) : null);
+    const qAll = (s) => (typeof row.querySelectorAll === 'function' ? Array.from(row.querySelectorAll(s) || []) : []);
+
+    const explicitLabel =
+      q('.details-list__item-title') ||
+      q('[data-testid$="--label"]') ||
+      q('[data-testid$="-label"]') ||
+      q('dt');
+
+    const specificValEl = testId ? q(`[data-testid="${testId}--val"]`) : null;
+    const valueCells = qAll('.details-list__item-value');
+
+    if (explicitLabel) {
+      const explicitValue = [
+        specificValEl,
+        q('[data-testid$="--val"]'),
+        q('[data-testid$="-value"]'),
+        valueCells.find((el) => el !== explicitLabel),
+        q('dd'),
+        q('[itemprop]'),
+      ].find((el) => el && el !== explicitLabel);
+      return { labelEl: explicitLabel, valueEl: explicitValue || null };
+    }
+
+    // Two-column `.details-list__item-value` layout: index 0 is the label, index 1+ is the value
+    if (valueCells.length >= 2) {
+      const labelEl = valueCells[0];
+      const valueEl =
+        valueCells.slice(1).find((el) => Boolean(el.getAttribute?.('itemprop'))) ||
+        valueCells[1];
+      return { labelEl, valueEl };
+    }
+
+    // Two-column direct children fallback (handles CSS-module / classless rows)
+    const directChildren = row.children ? Array.from(row.children).filter(Boolean) : [];
+    if (directChildren.length >= 2) {
+      const labelEl = directChildren[0];
+      const valueEl =
+        directChildren.slice(1).find((el) => Boolean(el.getAttribute?.('itemprop'))) ||
+        directChildren[1];
+      return { labelEl, valueEl };
+    }
+
+    if (specificValEl) {
+      return { labelEl: null, valueEl: specificValEl };
+    }
+
+    return { labelEl: null, valueEl: null };
+  }
+
+  function extractRowValueByTestId(doc, testId) {
+    if (!doc || typeof doc.querySelector !== 'function') return null;
+    const directVal = doc.querySelector(`[data-testid="${testId}--val"]`);
+    if (directVal) {
+      const txt = extractCleanElementText(directVal);
+      if (txt) return txt;
+    }
+    const row = doc.querySelector(`[data-testid="${testId}"]`);
+    if (!row) return null;
+    const { labelEl, valueEl } = resolveAttributeRowElements(row);
+    if (!valueEl) return null;
+    const valTxt = extractCleanElementText(valueEl);
+    if (!valTxt) return null;
+    if (labelEl) {
+      const lblTxt = extractCleanElementText(labelEl);
+      if (lblTxt && normalizeAttrKey(lblTxt) === normalizeAttrKey(valTxt)) return null;
+    }
+    return valTxt;
+  }
+
+  /**
    * Dynamically parse all key-value rows in Vinted's item attributes list.
    * Always resolves distinct label and value elements so the label is never
    * duplicated as the value (preventing bugs like `Condition: Condition`).
@@ -1321,12 +1539,14 @@
 
     const visitedRows = new Set();
     const rows = [];
+    const nonRowTags = new Set(['A', 'BUTTON', 'SPAN', 'SVG', 'PATH']);
     for (const sel of rowSelectors) {
       const matched = doc.querySelectorAll(sel) || [];
       for (const el of matched) {
         if (!el || visitedRows.has(el)) continue;
+        if (nonRowTags.has((el.tagName || '').toUpperCase())) continue;
         const testId = el.getAttribute?.('data-testid') || '';
-        if (/(--val|--label|-value|-label)$/i.test(testId)) continue;
+        if (/(--val|--label|-value|-label|-link|-faq-link|-btn|-button|-icon)$/i.test(testId)) continue;
         visitedRows.add(el);
         rows.push(el);
       }
@@ -1355,48 +1575,11 @@
 
     for (const row of rows) {
       const testId = row.getAttribute?.('data-testid') || '';
-      const q = (s) => (typeof row.querySelector === 'function' ? row.querySelector(s) : null);
+      const { labelEl, valueEl } = resolveAttributeRowElements(row);
+      if (!valueEl || valueEl === labelEl) continue;
 
-      const labelEl =
-        q('.details-list__item-title') ||
-        q('[data-testid$="--label"]') ||
-        q('[data-testid$="-label"]') ||
-        q('dt');
-
-      const specificValEl = testId ? q(`[data-testid="${testId}--val"]`) : null;
-      const valueCandidates = [
-        specificValEl,
-        q('[data-testid$="--val"]'),
-        q('[data-testid$="-value"]'),
-        q('.details-list__item-value'),
-        q('dd'),
-        q('[itemprop="name"]'),
-        q('[itemprop="status"]'),
-        q('[itemprop="itemCondition"]'),
-        q('[itemprop="size"]'),
-        q('[itemprop="brand"]'),
-      ].filter((el) => el && el !== labelEl);
-
-      let resolvedLabelEl = labelEl;
-      let resolvedValueEl = valueCandidates[0] || null;
-
-      // Two-column direct children fallback (handles CSS-module / classless rows)
-      if ((!resolvedLabelEl || !resolvedValueEl) && row.children && row.children.length >= 2) {
-        const directChildren = Array.from(row.children).filter(Boolean);
-        if (!resolvedLabelEl && directChildren[0] !== resolvedValueEl) {
-          resolvedLabelEl = directChildren[0];
-        }
-        if (!resolvedValueEl) {
-          resolvedValueEl = directChildren.find((c) => c !== resolvedLabelEl) || null;
-        }
-      }
-
-      if (!resolvedValueEl || resolvedValueEl === resolvedLabelEl) continue;
-
-      const keyText = resolvedLabelEl
-        ? extractCleanElementText(resolvedLabelEl)
-        : formatCodeAsTitle(testId);
-      const valText = extractCleanElementText(resolvedValueEl);
+      const keyText = labelEl ? extractCleanElementText(labelEl) : formatCodeAsTitle(testId);
+      const valText = extractCleanElementText(valueEl);
       processPair(keyText, valText, testId);
     }
 
@@ -1420,7 +1603,6 @@
       '.breadcrumbs a',
       '[itemtype*="BreadcrumbList"] [itemprop="name"]',
     ];
-    const rootIgnore = new Set(['home', 'vinted', 'acasa', 'accueil', 'startseite', 'inicio', 'pagina principale', 'start']);
 
     for (const sel of selectors) {
       const nodes = doc.querySelectorAll(sel) || [];
@@ -1428,15 +1610,12 @@
       const parts = [];
       for (const node of nodes) {
         const txt = extractCleanElementText(node);
-        if (!txt) continue;
-        if (parts.length === 0 && rootIgnore.has(normalizeAttrKey(txt)) && nodes.length > 1) {
-          continue;
-        }
-        if (parts[parts.length - 1] !== txt) {
+        if (txt && parts[parts.length - 1] !== txt) {
           parts.push(txt);
         }
       }
-      if (parts.length > 0) return parts.join(' > ');
+      const filtered = filterRootBreadcrumbs(parts);
+      if (filtered.length > 0) return filtered.join(' > ');
     }
     return null;
   }
@@ -1479,40 +1658,36 @@
 
     const brand =
       coreOverrides.brand ||
+      extractRowValueByTestId(doc, 'item-attributes-brand') ||
       extractTextBySelectors(doc, [
-        '[data-testid="item-attributes-brand--val"]',
-        '[data-testid="item-attributes-brand"] .details-list__item-value',
         '[data-testid="item-attributes-brand"] [itemprop="name"]',
         '[itemprop="brand"]',
       ]);
 
     const size =
       coreOverrides.size ||
+      extractRowValueByTestId(doc, 'item-attributes-size') ||
       extractTextBySelectors(doc, [
-        '[data-testid="item-attributes-size--val"]',
-        '[data-testid="item-attributes-size"] .details-list__item-value',
         '[itemprop="size"]',
       ]);
 
     const condition =
       coreOverrides.condition ||
       formatConditionValue(
+        extractRowValueByTestId(doc, 'item-attributes-status') ||
+        extractRowValueByTestId(doc, 'item-attributes-condition') ||
         extractTextBySelectors(doc, [
-          '[data-testid="item-attributes-status--val"]',
-          '[data-testid="item-attributes-status"] .details-list__item-value',
-          '[data-testid="item-attributes-condition--val"]',
-          '[data-testid="item-attributes-condition"] .details-list__item-value',
+          '[itemprop="status"]',
           '[itemprop="itemCondition"]',
         ])
       );
 
     const location =
       coreOverrides.location ||
+      extractRowValueByTestId(doc, 'item-attributes-location') ||
       extractTextBySelectors(doc, [
         '[data-testid="seller-location"]',
         '.seller-location',
-        '[data-testid="item-attributes-location--val"]',
-        '[data-testid="item-attributes-location"] .details-list__item-value',
         '[data-testid="item-details-location"]',
         '[data-testid="user-location"]',
       ]);
