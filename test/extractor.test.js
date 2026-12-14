@@ -7,6 +7,7 @@ const Imaginted = require('../Imaginted-Vinted_Image_Grabber-1.0.user.js');
 
 function createMockElement(opts = {}) {
   const attrs = opts.attrs || {};
+  const selectorMap = opts.selectorMap || {};
   return {
     tagName: (opts.tagName || 'DIV').toUpperCase(),
     textContent: opts.textContent || '',
@@ -15,10 +16,15 @@ function createMockElement(opts = {}) {
     currentSrc: opts.currentSrc || '',
     href: opts.href || attrs.href || '',
     parentElement: opts.parentElement || null,
+    children: opts.children || [],
+    nextElementSibling: opts.nextElementSibling || null,
     getAttribute(name) {
       return Object.prototype.hasOwnProperty.call(attrs, name) ? attrs[name] : null;
     },
     querySelector(sel) {
+      if (Object.prototype.hasOwnProperty.call(selectorMap, sel)) {
+        return selectorMap[sel];
+      }
       return opts.querySelector ? opts.querySelector(sel) : null;
     },
     querySelectorAll(sel) {
@@ -31,6 +37,28 @@ function createMockElement(opts = {}) {
       return createMockElement(opts);
     },
   };
+}
+
+function createDomAttrRow({ testId = '', label, value, useChildrenOnly = false }) {
+  const labelEl = createMockElement({ tagName: 'DIV', textContent: label });
+  const valueEl = createMockElement({
+    tagName: 'DIV',
+    textContent: value,
+    attrs: testId ? { 'data-testid': `${testId}--val` } : {},
+  });
+  const selectorMap = useChildrenOnly
+    ? {}
+    : {
+        '.details-list__item-title': labelEl,
+        '.details-list__item-value': valueEl,
+        ...(testId ? { [`[data-testid="${testId}--val"]`]: valueEl, '[data-testid$="--val"]': valueEl } : {}),
+      };
+  return createMockElement({
+    tagName: 'DIV',
+    attrs: testId ? { 'data-testid': testId } : {},
+    children: [labelEl, valueEl],
+    selectorMap,
+  });
 }
 
 function createMockDocument({ scripts = [], ldJsonScripts = [], nextData = null, selectors = {}, selectorAllMap = {} } = {}) {
@@ -380,4 +408,207 @@ test('6. Filename sanitization and magic-byte MIME sniffing match output extensi
   assert.equal(Imaginted.mimeToExtension('image/png'), 'png');
   assert.equal(Imaginted.sniffImageMime(jpgBytes, ''), 'image/jpeg');
   assert.equal(Imaginted.mimeToExtension('image/jpeg'), 'jpg');
+});
+
+test('7. Category-specific listing (book/school supply) extracts dynamic attributes, multi-values, and category without Size', async () => {
+  const itemId = '88442211';
+  const flightItem = {
+    id: Number(itemId),
+    title: 'Clean Code Study Bundle & Binder',
+    description: 'Includes hardcover book plus plastic-coated study dividers.',
+    price: { amount: '18.50', currency_code: 'EUR' },
+    brand_title: 'Prentice Hall',
+    size_title: '',
+    status_id: 2,
+    status: 'Very good',
+    catalog_branch_title: 'Entertainment > Books > Non-fiction',
+    created_at_ts: '2026-12-10T14:22:00Z',
+    city: 'Cluj-Napoca',
+    country_title: 'Romania',
+    item_attributes: [
+      { code: 'material', title: 'Material', values: ['Plastic', 'Paper'] },
+      { code: 'color', title: 'Colour', values: [{ title: 'Blue' }, { title: 'White' }] },
+      { code: 'isbn', title: 'ISBN', value: '978-0132350884' },
+      { code: 'author', title: 'Author', value: 'Robert C. Martin' },
+      { code: 'language', title: 'Language', value: 'English' },
+      // Duplicate core field inside item_attributes must NOT be repeated
+      { code: 'brand', title: 'Brand', value: 'Prentice Hall' },
+    ],
+    user: { id: 551122, login: 'bookworm_ro' },
+    photos: [
+      {
+        full_size_url: 'https://images1.vinted.net/t/03_book_tok1/1730000001.jpeg?s=booksig1',
+      },
+    ],
+  };
+
+  const scriptTag = `self.__next_f.push([1,${JSON.stringify(`9:${JSON.stringify({ item: flightItem })}\n`)}])`;
+  const domRows = [
+    createDomAttrRow({ testId: 'item-attributes-brand', label: 'Brand', value: 'Prentice Hall' }),
+    createDomAttrRow({ testId: 'item-attributes-status', label: 'Condition', value: 'Very good' }),
+    createDomAttrRow({ testId: 'item-attributes-material', label: 'Material', value: 'Plastic, Paper' }),
+    createDomAttrRow({ testId: 'item-attributes-publisher', label: 'Publisher', value: 'Pearson' }),
+    createDomAttrRow({ testId: 'item-attributes-upload_date', label: 'Uploaded', value: '4 days ago' }),
+  ];
+
+  const doc = createMockDocument({
+    scripts: [scriptTag],
+    selectorAllMap: {
+      '[data-testid^="item-attributes-"]': domRows,
+    },
+  });
+  const win = { location: { origin: 'https://www.vinted.ro', pathname: `/items/${itemId}` } };
+
+  const data = await Imaginted.extractItemPayload({ doc, win, itemId, includeAvatar: false });
+  const txt = Imaginted.buildInfoTxt(data, `https://www.vinted.ro/items/${itemId}`);
+
+  assert.equal(data.brand, 'Prentice Hall');
+  assert.equal(data.size, 'N/A');
+  assert.equal(data.condition, 'Very good');
+  assert.equal(data.location, 'Cluj-Napoca, Romania');
+  assert.equal(data.category, 'Entertainment > Books > Non-fiction');
+
+  assert.match(txt, /^Brand: Prentice Hall$/m);
+  assert.match(txt, /^Size: N\/A$/m);
+  assert.match(txt, /^Condition: Very good$/m);
+  assert.match(txt, /^Location: Cluj-Napoca, Romania$/m);
+  assert.match(txt, /^Category: Entertainment > Books > Non-fiction$/m);
+  assert.match(txt, /^Material: Plastic, Paper$/m);
+  assert.match(txt, /^Colour: Blue, White$/m);
+  assert.match(txt, /^ISBN: 978-0132350884$/m);
+  assert.match(txt, /^Author: Robert C\. Martin$/m);
+  assert.match(txt, /^Language: English$/m);
+  assert.match(txt, /^Uploaded: 2026-12-10 14:22 UTC$/m);
+  assert.match(txt, /^Publisher: Pearson$/m);
+
+  // Ensure Brand, Condition, Material, and Uploaded each appear only once
+  assert.equal((txt.match(/^Brand:/gm) || []).length, 1);
+  assert.equal((txt.match(/^Condition:/gm) || []).length, 1);
+  assert.equal((txt.match(/^Material:/gm) || []).length, 1);
+  assert.equal((txt.match(/^Uploaded:/gm) || []).length, 1);
+  assert.equal(txt.includes('undefined'), false);
+});
+
+test('8. Standard clothing listing fixes Condition: Condition bug and deduplicates localized DOM attributes', async () => {
+  const itemId = '66229900';
+  // Simulate a listing where Flight has status_id only (no status text) and DOM renders localized details rows
+  const flightItem = {
+    id: Number(itemId),
+    title: 'Merino Wool Sweater',
+    description: 'Soft 100% merino wool knit.',
+    price: { amount: '35.00', currency_code: 'EUR' },
+    brand_title: 'Uniqlo',
+    size_title: 'L',
+    status_id: 2,
+    color1: 'Navy',
+    color2: 'Cream',
+    materials: [{ title: 'Wool' }],
+    user: { id: 334455, login: 'alex_fr', city: 'Lyon', country_title: 'France' },
+    photos: [
+      { full_size_url: 'https://images1.vinted.net/t/03_knit_tok1/1730000010.jpeg?s=knitsig' },
+    ],
+  };
+
+  const scriptTag = `self.__next_f.push([1,${JSON.stringify(`5:${JSON.stringify({ item: flightItem })}\n`)}])`;
+  const domRows = [
+    createDomAttrRow({ testId: 'item-attributes-brand', label: 'Marque', value: 'Uniqlo', useChildrenOnly: true }),
+    createDomAttrRow({ testId: 'item-attributes-size', label: 'Taille', value: 'L', useChildrenOnly: true }),
+    createDomAttrRow({ testId: 'item-attributes-status', label: 'État', value: 'Très bon état', useChildrenOnly: true }),
+    // Bogus row where label === value must be ignored
+    createDomAttrRow({ testId: 'item-attributes-broken', label: 'Condition', value: 'Condition', useChildrenOnly: true }),
+    // Localized Colour & Material must deduplicate against Flight's Colour & Material
+    createDomAttrRow({ testId: 'item-attributes-color', label: 'Couleur', value: 'Bleu marine', useChildrenOnly: true }),
+    createDomAttrRow({ testId: 'item-attributes-material', label: 'Matière', value: 'Laine', useChildrenOnly: true }),
+    // Extra custom measurement attribute from DOM
+    createDomAttrRow({ testId: 'item-attributes-measurements', label: 'Measurements', value: 'Chest 56 cm, Length 70 cm', useChildrenOnly: true }),
+  ];
+
+  const crumbs = [
+    createMockElement({ tagName: 'A', textContent: 'Accueil' }),
+    createMockElement({ tagName: 'A', textContent: 'Hommes' }),
+    createMockElement({ tagName: 'A', textContent: 'Pulls' }),
+  ];
+
+  const doc = createMockDocument({
+    scripts: [scriptTag],
+    ldJsonScripts: [
+      {
+        '@type': 'Product',
+        name: 'Merino Wool Sweater',
+        url: `https://www.vinted.fr/items/${itemId}`,
+        itemCondition: 'https://schema.org/UsedCondition',
+      },
+    ],
+    selectorAllMap: {
+      '[data-testid^="item-attributes-"]': domRows,
+      '.breadcrumbs a': crumbs,
+    },
+  });
+  const win = { location: { origin: 'https://www.vinted.fr', pathname: `/items/${itemId}` } };
+
+  const data = await Imaginted.extractItemPayload({ doc, win, itemId, includeAvatar: false });
+  const txt = Imaginted.buildInfoTxt(data, `https://www.vinted.fr/items/${itemId}`);
+
+  // Must extract actual localized condition, NEVER "Condition" or raw schema.org URL
+  assert.equal(data.condition, 'Très bon état');
+  assert.equal(data.location, 'Lyon, France');
+  assert.equal(data.category, 'Hommes > Pulls');
+
+  assert.match(txt, /^Condition: Très bon état$/m);
+  assert.doesNotMatch(txt, /^Condition: Condition$/m);
+  assert.match(txt, /^Material: Wool$/m);
+  assert.match(txt, /^Colour: Navy, Cream$/m);
+  assert.match(txt, /^Measurements: Chest 56 cm, Length 70 cm$/m);
+  assert.equal((txt.match(/^Brand:/gm) || []).length, 1);
+  assert.equal((txt.match(/^Size:/gm) || []).length, 1);
+  assert.equal((txt.match(/^Condition:/gm) || []).length, 1);
+  assert.equal(txt.includes('Couleur:'), false);
+  assert.equal(txt.includes('Matière:'), false);
+  assert.equal(txt.includes('Marque:'), false);
+});
+
+test('9. Minimal listing with zero custom attributes produces clean txt with no undefined or broken lines', async () => {
+  const itemId = '11223344';
+  const flightItem = {
+    id: Number(itemId),
+    title: 'Mystery Box',
+    description: 'Assorted small items.',
+    price: '10.00 EUR',
+    user: { id: 998877, login: 'minimal_seller' },
+    photos: [
+      { full_size_url: 'https://images1.vinted.net/t/03_min_tok/1730000099.jpeg?s=minsig' },
+    ],
+  };
+
+  const scriptTag = `self.__next_f.push([1,${JSON.stringify(`3:${JSON.stringify({ item: flightItem })}\n`)}])`;
+  const doc = createMockDocument({ scripts: [scriptTag] });
+  const win = { location: { origin: 'https://www.vinted.com', pathname: `/items/${itemId}` } };
+
+  const data = await Imaginted.extractItemPayload({ doc, win, itemId, includeAvatar: false });
+  const txt = Imaginted.buildInfoTxt(data, `https://www.vinted.com/items/${itemId}`);
+
+  assert.deepEqual(data.attributes, []);
+  assert.equal(data.category, null);
+  assert.equal(txt.includes('undefined'), false);
+  assert.equal(txt.includes('Category:'), false);
+
+  const expected = [
+    'Title: Mystery Box',
+    'Price: 10.00 EUR',
+    'Brand: N/A',
+    'Size: N/A',
+    'Condition: N/A',
+    'Location: Unknown',
+    'URL Seller: https://www.vinted.com/member/998877',
+    `URL: https://www.vinted.com/items/${itemId}`,
+    '',
+    'Description:',
+    'Assorted small items.',
+    '',
+    'User Name: minimal_seller',
+    'User ID: 998877',
+    `Item ID: ${itemId}`,
+  ].join('\n');
+
+  assert.equal(txt, expected);
 });

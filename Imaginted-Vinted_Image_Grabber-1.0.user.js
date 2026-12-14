@@ -554,6 +554,321 @@
     return null;
   }
 
+  // ====== DYNAMIC ATTRIBUTES, NORMALIZATION & METADATA HELPERS ======
+
+  const CORE_FIELD_ALIASES = {
+    brand: new Set([
+      'brand', 'marca', 'marque', 'marke', 'merk', 'marka', 'varumarke', 'maerke',
+      'merkki', 'prekes zenklas', 'znacka', 'brandul', 'brend', 'μπραντα', 'μαρκα',
+    ]),
+    size: new Set([
+      'size', 'talla', 'taille', 'taglia', 'grosse', 'groesse', 'maat', 'tamanho',
+      'rozmiar', 'marime', 'velikost', 'velkost', 'dydis', 'storlek', 'storrelse',
+      'koko', 'meret', 'velicina', 'μεγεθος',
+    ]),
+    condition: new Set([
+      'condition', 'status', 'estado', 'etat', 'condizioni', 'zustand', 'staat',
+      'stan', 'stare', 'stav', 'bukle', 'skick', 'stand', 'kunto', 'allapot',
+      'stanje', 'κατασταση',
+    ]),
+    location: new Set([
+      'location', 'ubicacion', 'emplacement', 'localisation', 'posizione', 'standort',
+      'locatie', 'localizacao', 'lokalizacja', 'lokace', 'lokalita', 'vieta', 'plats',
+      'placering', 'sijainti', 'hely', 'lokacija', 'τοποθεσια',
+    ]),
+    category: new Set([
+      'category', 'categoria', 'categorie', 'kategorie', 'kategoria', 'kategorija',
+      'kategori', 'κατηγορια',
+    ]),
+    price: new Set([
+      'price', 'precio', 'prix', 'prezzo', 'preis', 'prijs', 'preco', 'cena',
+      'pret', 'kaina', 'pris', 'hinta', 'ar', 'cijena', 'τιμη',
+    ]),
+    title: new Set([
+      'title', 'titulo', 'titre', 'titolo', 'titel', 'tytul', 'titlu', 'nazev',
+      'nazov', 'pavadinimas', 'otsikko', 'cim', 'naslov', 'τιτλος',
+    ]),
+  };
+
+  const DYNAMIC_FIELD_ALIASES = {
+    color: new Set([
+      'color', 'colour', 'colors', 'colours', 'culoare', 'couleur', 'couleurs',
+      'farbe', 'farben', 'colore', 'colori', 'kleur', 'kleuren', 'cor', 'cores',
+      'kolor', 'kolory', 'farg', 'farve', 'vari', 'szin', 'boja', 'barva', 'farba',
+      'spalva', 'χρωμα',
+    ]),
+    material: new Set([
+      'material', 'materials', 'materiale', 'matiere', 'matieres', 'materiaal',
+      'materialy', 'materiał', 'materiales', 'materiais', 'anyag', 'materijal',
+      'medziaga', 'materiaali', 'υλικο',
+    ]),
+    uploaded: new Set([
+      'uploaded', 'upload date', 'uploaded at', 'created at', 'incarcat', 'incarcata',
+      'ajoute', 'ajoutee', 'hochgeladen', 'caricato', 'subido', 'geupload',
+      'carregado', 'dodano', 'uppladdad', 'uploadet', 'ladattu', 'feltoltve',
+      'objavljeno', 'nahrano', 'pridano', 'ikelta', 'μεταφορτωθηκε',
+    ]),
+  };
+
+  const TESTID_TO_CANONICAL = {
+    brand: 'brand',
+    size: 'size',
+    status: 'condition',
+    condition: 'condition',
+    location: 'location',
+    category: 'category',
+    color: 'color',
+    colour: 'color',
+    colors: 'color',
+    material: 'material',
+    materials: 'material',
+    upload_date: 'uploaded',
+    uploaded: 'uploaded',
+    created_at: 'uploaded',
+  };
+
+  const CORE_CANONICAL_SET = new Set([
+    'brand', 'size', 'condition', 'location', 'category', 'price', 'title',
+  ]);
+
+  const SCHEMA_CONDITION_MAP = {
+    newcondition: 'New',
+    usedcondition: 'Used',
+    refurbishedcondition: 'Refurbished',
+    damagedcondition: 'Damaged',
+  };
+
+  function normalizeAttrKey(str) {
+    return (str || '')
+      .toString()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[:\s_-]+/g, ' ')
+      .trim()
+      .toLowerCase();
+  }
+
+  function getCanonicalField(key, testIdOrCode = '') {
+    if (testIdOrCode) {
+      const cleanedId = String(testIdOrCode)
+        .replace(/^item-attributes-/i, '')
+        .replace(/(--val|--label|-value|-label)$/i, '')
+        .trim()
+        .toLowerCase();
+      if (TESTID_TO_CANONICAL[cleanedId]) {
+        return TESTID_TO_CANONICAL[cleanedId];
+      }
+    }
+
+    const norm = normalizeAttrKey(key);
+    if (!norm) return null;
+
+    for (const [canonical, aliases] of Object.entries(CORE_FIELD_ALIASES)) {
+      if (aliases.has(norm)) return canonical;
+    }
+    for (const [canonical, aliases] of Object.entries(DYNAMIC_FIELD_ALIASES)) {
+      if (aliases.has(norm)) return canonical;
+    }
+    return null;
+  }
+
+  function isCoreField(canonical) {
+    return Boolean(canonical && CORE_CANONICAL_SET.has(canonical));
+  }
+
+  function formatCodeAsTitle(code) {
+    if (!code || typeof code !== 'string') return '';
+    const cleaned = code
+      .replace(/^item-attributes-/i, '')
+      .replace(/(--val|--label|-value|-label)$/i, '')
+      .trim();
+    if (!cleaned) return '';
+    const lower = cleaned.toLowerCase();
+    if (lower === 'isbn') return 'ISBN';
+    if (lower === 'upload_date' || lower === 'uploaded_at' || lower === 'created_at') return 'Uploaded';
+    if (lower === 'color' || lower === 'colors') return 'Colour';
+    return cleaned
+      .split(/[_\-\s]+/)
+      .filter(Boolean)
+      .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+      .join(' ');
+  }
+
+  /**
+   * Convert a raw attribute value (string, array, nested object, or measurements map)
+   * into a clean human-readable string. Joins multi-value arrays with `, `.
+   */
+  function formatAttributeValue(rawVal) {
+    if (rawVal == null) return null;
+    if (typeof rawVal === 'string') {
+      const trimmed = rawVal.replace(/\s+/g, ' ').trim();
+      return trimmed || null;
+    }
+    if (typeof rawVal === 'number') {
+      return Number.isFinite(rawVal) ? String(rawVal) : null;
+    }
+    if (typeof rawVal === 'boolean') {
+      return rawVal ? 'Yes' : 'No';
+    }
+    if (Array.isArray(rawVal)) {
+      const seen = new Set();
+      const parts = [];
+      for (const entry of rawVal) {
+        const formatted = formatAttributeValue(entry);
+        if (!formatted) continue;
+        const dedupeKey = formatted.toLowerCase();
+        if (!seen.has(dedupeKey)) {
+          seen.add(dedupeKey);
+          parts.push(formatted);
+        }
+      }
+      return parts.length > 0 ? parts.join(', ') : null;
+    }
+    if (typeof rawVal === 'object') {
+      const direct =
+        formatAttributeValue(rawVal.title) ||
+        formatAttributeValue(rawVal.name) ||
+        formatAttributeValue(rawVal.label) ||
+        formatAttributeValue(rawVal.text) ||
+        formatAttributeValue(rawVal.value) ||
+        formatAttributeValue(rawVal.values);
+      if (direct) return direct;
+
+      // Handle plain measurement/dimension maps such as { width: "20 cm", height: "30 cm" }
+      const entries = Object.entries(rawVal)
+        .filter(([k, v]) => !/^id$/i.test(k) && v != null && typeof v !== 'object')
+        .map(([k, v]) => `${formatCodeAsTitle(k)}: ${String(v).trim()}`)
+        .filter((s) => !s.endsWith(': '));
+      return entries.length > 0 ? entries.join(', ') : null;
+    }
+    return null;
+  }
+
+  function formatTimestampValue(rawTs) {
+    if (rawTs == null) return null;
+    if (typeof rawTs === 'number' && Number.isFinite(rawTs) && rawTs > 0) {
+      const ms = rawTs < 1e12 ? rawTs * 1000 : rawTs;
+      const d = new Date(ms);
+      if (!Number.isNaN(d.getTime())) {
+        return `${d.toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+      }
+      return null;
+    }
+    if (typeof rawTs === 'string') {
+      const trimmed = rawTs.trim();
+      if (!trimmed) return null;
+      if (/^\d{10,13}$/.test(trimmed)) {
+        return formatTimestampValue(Number(trimmed));
+      }
+      if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(trimmed)) {
+        const d = new Date(trimmed);
+        if (!Number.isNaN(d.getTime())) {
+          return `${d.toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+        }
+      }
+      return trimmed;
+    }
+    return null;
+  }
+
+  function formatConditionValue(rawCond) {
+    if (rawCond == null || typeof rawCond === 'number') return null;
+    if (typeof rawCond === 'object') {
+      return formatConditionValue(rawCond.title || rawCond.name || rawCond.label || rawCond.value);
+    }
+    if (typeof rawCond !== 'string') return null;
+    const trimmed = rawCond.trim();
+    if (!trimmed) return null;
+    const schemaMatch = trimmed.match(/^https?:\/\/schema\.org\/([a-zA-Z]+)$/i);
+    if (schemaMatch) {
+      return SCHEMA_CONDITION_MAP[schemaMatch[1].toLowerCase()] || schemaMatch[1];
+    }
+    return trimmed;
+  }
+
+  function formatLocationValue(rawItem, userObj = {}) {
+    const city =
+      formatAttributeValue(rawItem?.city) ||
+      formatAttributeValue(userObj?.city) ||
+      formatAttributeValue(rawItem?.seller?.city) ||
+      null;
+    const country =
+      formatAttributeValue(rawItem?.country_title) ||
+      formatAttributeValue(rawItem?.country) ||
+      formatAttributeValue(userObj?.country_title) ||
+      formatAttributeValue(userObj?.country_title_local) ||
+      formatAttributeValue(userObj?.country) ||
+      formatAttributeValue(rawItem?.seller?.country_title) ||
+      null;
+
+    const parts = [];
+    if (city) parts.push(city);
+    if (country && (!city || !city.toLowerCase().includes(country.toLowerCase()))) {
+      parts.push(country);
+    }
+    if (parts.length > 0) return parts.join(', ');
+    return (
+      formatAttributeValue(rawItem?.location) ||
+      formatAttributeValue(userObj?.location) ||
+      null
+    );
+  }
+
+  function extractCategoryPath(rawItem) {
+    if (!rawItem || typeof rawItem !== 'object') return null;
+    if (typeof rawItem.catalog_branch_title === 'string' && rawItem.catalog_branch_title.trim()) {
+      return rawItem.catalog_branch_title.trim();
+    }
+    const breadcrumbSources = [rawItem.breadcrumbs, rawItem.category_path, rawItem.catalog_path];
+    for (const src of breadcrumbSources) {
+      if (Array.isArray(src) && src.length > 0) {
+        const names = src.map((b) => formatAttributeValue(b)).filter(Boolean);
+        if (names.length > 0) return names.join(' > ');
+      } else if (typeof src === 'string' && src.trim()) {
+        return src.trim();
+      }
+    }
+    return (
+      formatAttributeValue(rawItem.catalog_title) ||
+      formatAttributeValue(rawItem.category_title) ||
+      formatAttributeValue(rawItem.catalog) ||
+      null
+    );
+  }
+
+  /**
+   * Deduplicate and merge dynamic attribute lists across multiple extraction stages,
+   * excluding core fields that are already printed separately in `info.txt`.
+   */
+  function mergeDynamicAttributes(attributeLists) {
+    const seenKeys = new Set();
+    const merged = [];
+
+    for (const list of attributeLists) {
+      if (!Array.isArray(list)) continue;
+      for (const attr of list) {
+        if (!attr || typeof attr !== 'object') continue;
+        const key = typeof attr.key === 'string' ? attr.key.replace(/:+$/, '').trim() : '';
+        const value = formatAttributeValue(attr.value);
+        if (!key || !value) continue;
+
+        const normKey = normalizeAttrKey(key);
+        const normVal = normalizeAttrKey(value);
+        if (!normKey || normKey === normVal) continue;
+
+        const canonical = attr.canonical || getCanonicalField(key, attr.code || attr.testId || '');
+        if (isCoreField(canonical)) continue;
+
+        const dedupeId = canonical || normKey;
+        if (seenKeys.has(dedupeId)) continue;
+        seenKeys.add(dedupeId);
+        merged.push({ key, value, canonical: canonical || null });
+      }
+    }
+
+    return merged;
+  }
+
   /**
    * Normalize a raw Vinted item object (from RSC Flight, `__NEXT_DATA__`, or Wardrobe API).
    */
@@ -576,32 +891,112 @@
         ? { url: decodeEscapedUrl(userObj.photo.url), score: getResolutionScore(decodeEscapedUrl(userObj.photo.url)) }
         : null);
 
-    const brand =
+    let brand =
       (typeof rawItem.brand_title === 'string' && rawItem.brand_title.trim()) ||
-      rawItem.brand_dto?.title ||
-      rawItem.brand?.title ||
-      (typeof rawItem.brand === 'string' ? rawItem.brand.trim() : null) ||
+      formatAttributeValue(rawItem.brand_dto) ||
+      formatAttributeValue(rawItem.brand) ||
       null;
 
-    const size =
+    let size =
       (typeof rawItem.size_title === 'string' && rawItem.size_title.trim()) ||
-      rawItem.size?.title ||
-      (typeof rawItem.size === 'string' ? rawItem.size.trim() : null) ||
+      formatAttributeValue(rawItem.size) ||
       null;
 
-    const condition =
-      (typeof rawItem.status === 'string' && rawItem.status.trim()) ||
-      (typeof rawItem.condition === 'string' && rawItem.condition.trim()) ||
-      rawItem.status_title ||
+    let condition =
+      formatConditionValue(rawItem.status) ||
+      formatConditionValue(rawItem.condition) ||
+      formatConditionValue(rawItem.status_title) ||
       null;
+
+    let location = formatLocationValue(rawItem, userObj);
+    let category = extractCategoryPath(rawItem);
 
     const price =
       formatPriceValue(rawItem.price, rawItem.currency) ||
       formatPriceValue(rawItem.total_item_price, rawItem.currency) ||
       formatPriceValue(rawItem.price_numeric, rawItem.currency);
 
-    const locationParts = [rawItem.city || userObj.city, rawItem.country || userObj.country_title]
-      .filter((v) => typeof v === 'string' && v.trim());
+    // Extract dynamic attributes from item_attributes / attributes arrays and typed fields
+    const rawDynamicAttrs = [];
+    const attrArrays = [rawItem.item_attributes, rawItem.attributes].filter(Array.isArray);
+    for (const arr of attrArrays) {
+      for (const entry of arr) {
+        if (!entry || typeof entry !== 'object') continue;
+        const key =
+          formatAttributeValue(entry.title) ||
+          formatAttributeValue(entry.label) ||
+          formatAttributeValue(entry.name) ||
+          formatCodeAsTitle(entry.code);
+        const value =
+          formatAttributeValue(entry.values) ||
+          formatAttributeValue(entry.value) ||
+          formatAttributeValue(entry.display_value);
+        if (!key || !value) continue;
+
+        const canonical = getCanonicalField(key, entry.code || '');
+        if (canonical === 'brand') {
+          if (!brand) brand = value;
+          continue;
+        }
+        if (canonical === 'size') {
+          if (!size) size = value;
+          continue;
+        }
+        if (canonical === 'condition') {
+          if (!condition) condition = formatConditionValue(value);
+          continue;
+        }
+        if (canonical === 'location') {
+          if (!location) location = value;
+          continue;
+        }
+        if (canonical === 'category') {
+          if (!category) category = value;
+          continue;
+        }
+        if (isCoreField(canonical)) continue;
+
+        rawDynamicAttrs.push({ key, value, canonical, code: entry.code || '' });
+      }
+    }
+
+    const materialVal = formatAttributeValue(rawItem.materials || rawItem.material);
+    if (materialVal) {
+      rawDynamicAttrs.push({ key: 'Material', value: materialVal, canonical: 'material' });
+    }
+
+    const colorVal =
+      formatAttributeValue(rawItem.colors || rawItem.colours) ||
+      formatAttributeValue([rawItem.color1, rawItem.color2]);
+    if (colorVal) {
+      rawDynamicAttrs.push({ key: 'Colour', value: colorVal, canonical: 'color' });
+    }
+
+    const extraStructuredProps = [
+      ['ISBN', rawItem.isbn],
+      ['Author', rawItem.author],
+      ['Language', rawItem.language_title || rawItem.language],
+      ['Measurements', rawItem.measurements || rawItem.dimensions],
+      ['Platform', rawItem.platform_title || rawItem.platform],
+      ['Model', rawItem.model_title || rawItem.model],
+      ['Publisher', rawItem.publisher],
+    ];
+    for (const [label, rawVal] of extraStructuredProps) {
+      const formatted = formatAttributeValue(rawVal);
+      if (formatted) {
+        rawDynamicAttrs.push({ key: label, value: formatted, canonical: null });
+      }
+    }
+
+    const uploadedVal =
+      formatTimestampValue(rawItem.created_at_ts) ||
+      formatTimestampValue(rawItem.uploaded_at) ||
+      formatTimestampValue(rawItem.created_at);
+    if (uploadedVal) {
+      rawDynamicAttrs.push({ key: 'Uploaded', value: uploadedVal, canonical: 'uploaded' });
+    }
+
+    const attributes = mergeDynamicAttributes([rawDynamicAttrs]);
 
     return {
       itemId,
@@ -610,8 +1005,10 @@
       brand,
       size,
       condition,
+      category,
       description: typeof rawItem.description === 'string' ? rawItem.description.trim() : null,
-      location: locationParts.length > 0 ? locationParts.join(', ') : (rawItem.location || null),
+      location,
+      attributes,
       user: {
         id: userObj.id != null ? String(userObj.id) : (rawItem.user_id != null ? String(rawItem.user_id) : null),
         name: userObj.login || userObj.username || null,
@@ -768,9 +1165,18 @@
               title: meta.title || (typeof entry.name === 'string' ? entry.name.trim() : null),
               description: meta.description || (typeof entry.description === 'string' ? entry.description.trim() : null),
               brand: meta.brand || (typeof entry.brand === 'string' ? entry.brand.trim() : entry.brand?.name || null),
-              condition: meta.condition || entry.itemCondition || null,
+              condition: meta.condition || formatConditionValue(entry.itemCondition),
+              category: meta.category || formatAttributeValue(entry.category),
               price: meta.price || formatPriceValue(offer?.price, offer?.priceCurrency),
             };
+          } else if (entry['@type'] === 'BreadcrumbList' && Array.isArray(entry.itemListElement)) {
+            const crumbs = [...entry.itemListElement]
+              .sort((a, b) => (Number(a?.position) || 0) - (Number(b?.position) || 0))
+              .map((el) => formatAttributeValue(el?.name || el?.item?.name))
+              .filter(Boolean);
+            if (crumbs.length > 0 && !meta.category) {
+              meta.category = crumbs.join(' > ');
+            }
           }
         }
       } catch {
@@ -859,13 +1265,178 @@
     return { id, name, photoUrl };
   }
 
+  function extractCleanElementText(el) {
+    if (!el) return '';
+    let target = el;
+    if (typeof el.cloneNode === 'function') {
+      target = el.cloneNode(true);
+      if (typeof target.querySelectorAll === 'function') {
+        target.querySelectorAll('svg, [aria-hidden="true"]').forEach((n) => n.remove?.());
+        target.querySelectorAll('button').forEach((btn) => {
+          const btnText = (btn.innerText || btn.textContent || '').trim();
+          if (!btnText || /^[?i!]$/i.test(btnText) || /^info$/i.test(btnText)) {
+            btn.remove?.();
+          }
+        });
+      }
+    }
+    return (target.innerText || target.textContent || '').replace(/\s+/g, ' ').trim();
+  }
+
   function extractTextBySelectors(doc, selectors) {
     for (const sel of selectors) {
       const el = doc.querySelector(sel);
       if (el) {
-        const txt = (el.innerText || el.textContent || '').trim();
+        const txt = extractCleanElementText(el);
         if (txt) return txt;
       }
+    }
+    return null;
+  }
+
+  /**
+   * Dynamically parse all key-value rows in Vinted's item attributes list.
+   * Always resolves distinct label and value elements so the label is never
+   * duplicated as the value (preventing bugs like `Condition: Condition`).
+   */
+  function extractDomAttributeRows(doc) {
+    const coreOverrides = {
+      brand: null,
+      size: null,
+      condition: null,
+      location: null,
+      category: null,
+    };
+    const attributes = [];
+    if (!doc || typeof doc.querySelectorAll !== 'function') {
+      return { coreOverrides, attributes };
+    }
+
+    const rowSelectors = [
+      '[data-testid^="item-attributes-"]',
+      '.details-list--details .details-list__item',
+      '[data-testid="item-details"] .details-list__item',
+      '.details-list__item',
+    ];
+
+    const visitedRows = new Set();
+    const rows = [];
+    for (const sel of rowSelectors) {
+      const matched = doc.querySelectorAll(sel) || [];
+      for (const el of matched) {
+        if (!el || visitedRows.has(el)) continue;
+        const testId = el.getAttribute?.('data-testid') || '';
+        if (/(--val|--label|-value|-label)$/i.test(testId)) continue;
+        visitedRows.add(el);
+        rows.push(el);
+      }
+    }
+
+    const processPair = (rawKey, rawVal, testId = '') => {
+      const key = (rawKey || '').replace(/:+$/, '').trim();
+      const value = (rawVal || '').trim();
+      if (!key || !value) return;
+
+      const normKey = normalizeAttrKey(key);
+      const normVal = normalizeAttrKey(value);
+      if (!normKey || normKey === normVal) return;
+
+      const canonical = getCanonicalField(key, testId);
+      if (canonical && Object.prototype.hasOwnProperty.call(coreOverrides, canonical)) {
+        if (!coreOverrides[canonical]) {
+          coreOverrides[canonical] = canonical === 'condition' ? formatConditionValue(value) : value;
+        }
+        return;
+      }
+      if (isCoreField(canonical)) return;
+
+      attributes.push({ key, value, canonical, testId });
+    };
+
+    for (const row of rows) {
+      const testId = row.getAttribute?.('data-testid') || '';
+      const q = (s) => (typeof row.querySelector === 'function' ? row.querySelector(s) : null);
+
+      const labelEl =
+        q('.details-list__item-title') ||
+        q('[data-testid$="--label"]') ||
+        q('[data-testid$="-label"]') ||
+        q('dt');
+
+      const specificValEl = testId ? q(`[data-testid="${testId}--val"]`) : null;
+      const valueCandidates = [
+        specificValEl,
+        q('[data-testid$="--val"]'),
+        q('[data-testid$="-value"]'),
+        q('.details-list__item-value'),
+        q('dd'),
+        q('[itemprop="name"]'),
+        q('[itemprop="status"]'),
+        q('[itemprop="itemCondition"]'),
+        q('[itemprop="size"]'),
+        q('[itemprop="brand"]'),
+      ].filter((el) => el && el !== labelEl);
+
+      let resolvedLabelEl = labelEl;
+      let resolvedValueEl = valueCandidates[0] || null;
+
+      // Two-column direct children fallback (handles CSS-module / classless rows)
+      if ((!resolvedLabelEl || !resolvedValueEl) && row.children && row.children.length >= 2) {
+        const directChildren = Array.from(row.children).filter(Boolean);
+        if (!resolvedLabelEl && directChildren[0] !== resolvedValueEl) {
+          resolvedLabelEl = directChildren[0];
+        }
+        if (!resolvedValueEl) {
+          resolvedValueEl = directChildren.find((c) => c !== resolvedLabelEl) || null;
+        }
+      }
+
+      if (!resolvedValueEl || resolvedValueEl === resolvedLabelEl) continue;
+
+      const keyText = resolvedLabelEl
+        ? extractCleanElementText(resolvedLabelEl)
+        : formatCodeAsTitle(testId);
+      const valText = extractCleanElementText(resolvedValueEl);
+      processPair(keyText, valText, testId);
+    }
+
+    // Definition list (<dl>) fallback for alternate category templates
+    const dts = doc.querySelectorAll('dl dt') || [];
+    for (const dt of dts) {
+      const dd = dt?.nextElementSibling;
+      if (dd && dd.tagName === 'DD') {
+        processPair(extractCleanElementText(dt), extractCleanElementText(dd));
+      }
+    }
+
+    return { coreOverrides, attributes: mergeDynamicAttributes([attributes]) };
+  }
+
+  function extractDomBreadcrumbs(doc) {
+    if (!doc || typeof doc.querySelectorAll !== 'function') return null;
+    const selectors = [
+      'nav[aria-label*="breadcrumb" i] a',
+      '[data-testid="breadcrumbs"] a',
+      '.breadcrumbs a',
+      '[itemtype*="BreadcrumbList"] [itemprop="name"]',
+    ];
+    const rootIgnore = new Set(['home', 'vinted', 'acasa', 'accueil', 'startseite', 'inicio', 'pagina principale', 'start']);
+
+    for (const sel of selectors) {
+      const nodes = doc.querySelectorAll(sel) || [];
+      if (nodes.length === 0) continue;
+      const parts = [];
+      for (const node of nodes) {
+        const txt = extractCleanElementText(node);
+        if (!txt) continue;
+        if (parts.length === 0 && rootIgnore.has(normalizeAttrKey(txt)) && nodes.length > 1) {
+          continue;
+        }
+        if (parts[parts.length - 1] !== txt) {
+          parts.push(txt);
+        }
+      }
+      if (parts.length > 0) return parts.join(' > ');
     }
     return null;
   }
@@ -892,6 +1463,8 @@
       }
     }
 
+    const { coreOverrides, attributes } = extractDomAttributeRows(doc);
+
     const title = extractTextBySelectors(doc, [
       '.details-list--main-info h1',
       '[data-testid="item-title"]',
@@ -904,26 +1477,47 @@
       '.item-price',
     ]);
 
-    const brand = extractTextBySelectors(doc, [
-      '[data-testid="item-attributes-brand"] [itemprop="name"]',
-      '[data-testid="item-attributes-brand"] span:last-child',
-      '[itemprop="brand"]',
-    ]);
+    const brand =
+      coreOverrides.brand ||
+      extractTextBySelectors(doc, [
+        '[data-testid="item-attributes-brand--val"]',
+        '[data-testid="item-attributes-brand"] .details-list__item-value',
+        '[data-testid="item-attributes-brand"] [itemprop="name"]',
+        '[itemprop="brand"]',
+      ]);
 
-    const size = extractTextBySelectors(doc, [
-      '[data-testid="item-attributes-size"] span:last-child',
-      '[itemprop="size"]',
-    ]);
+    const size =
+      coreOverrides.size ||
+      extractTextBySelectors(doc, [
+        '[data-testid="item-attributes-size--val"]',
+        '[data-testid="item-attributes-size"] .details-list__item-value',
+        '[itemprop="size"]',
+      ]);
 
-    const condition = extractTextBySelectors(doc, [
-      '[data-testid="item-attributes-status"] span:last-child',
-      '[itemprop="itemCondition"]',
-    ]);
+    const condition =
+      coreOverrides.condition ||
+      formatConditionValue(
+        extractTextBySelectors(doc, [
+          '[data-testid="item-attributes-status--val"]',
+          '[data-testid="item-attributes-status"] .details-list__item-value',
+          '[data-testid="item-attributes-condition--val"]',
+          '[data-testid="item-attributes-condition"] .details-list__item-value',
+          '[itemprop="itemCondition"]',
+        ])
+      );
 
-    const location = extractTextBySelectors(doc, [
-      '[data-testid="seller-location"]',
-      '.seller-location',
-    ]);
+    const location =
+      coreOverrides.location ||
+      extractTextBySelectors(doc, [
+        '[data-testid="seller-location"]',
+        '.seller-location',
+        '[data-testid="item-attributes-location--val"]',
+        '[data-testid="item-attributes-location"] .details-list__item-value',
+        '[data-testid="item-details-location"]',
+        '[data-testid="user-location"]',
+      ]);
+
+    const category = coreOverrides.category || extractDomBreadcrumbs(doc);
 
     let description = null;
     for (const sel of [
@@ -950,8 +1544,10 @@
       brand,
       size,
       condition,
+      category,
       location,
       description,
+      attributes,
       user: extractSellerFromDom(doc, origin),
       photos,
       source: 'dom',
@@ -1023,6 +1619,11 @@
     }
 
     const pickField = (...vals) => vals.find((v) => typeof v === 'string' && v.trim()) || null;
+    const mergedAttributes = mergeDynamicAttributes([
+      primary?.attributes,
+      wardrobeData?.attributes,
+      domData.attributes,
+    ]);
 
     return {
       itemId: resolvedItemId,
@@ -1030,9 +1631,11 @@
       price: pickField(primary?.price, wardrobeData?.price, jsonLdData.price, domData.price) || 'N/A',
       brand: pickField(primary?.brand, wardrobeData?.brand, jsonLdData.brand, domData.brand) || 'N/A',
       size: pickField(primary?.size, wardrobeData?.size, domData.size) || 'N/A',
-      condition: pickField(primary?.condition, wardrobeData?.condition, jsonLdData.condition, domData.condition) || 'N/A',
+      condition: pickField(primary?.condition, wardrobeData?.condition, domData.condition, jsonLdData.condition) || 'N/A',
+      category: pickField(primary?.category, wardrobeData?.category, jsonLdData.category, domData.category) || null,
       description: pickField(primary?.description, wardrobeData?.description, jsonLdData.description, domData.description) || 'No description',
       location: pickField(primary?.location, wardrobeData?.location, domData.location) || 'Unknown',
+      attributes: mergedAttributes,
       user: {
         id: pickField(primary?.user?.id, wardrobeData?.user?.id, domData.user?.id) || 'Unknown',
         name: pickField(primary?.user?.name, wardrobeData?.user?.name, domData.user?.name) || 'Unknown',
@@ -1048,10 +1651,12 @@
   }
 
   /**
-   * Build the `info.txt` content string from normalized item metadata.
+   * Build the `info.txt` content string from normalized item metadata, including
+   * Category (when available) and all deduplicated dynamic custom attributes.
    */
   function buildInfoTxt(itemData, pageUrl = '') {
-    const sellerId = itemData?.user?.id || 'Unknown';
+    const data = itemData && typeof itemData === 'object' ? itemData : {};
+    const sellerId = data?.user?.id || 'Unknown';
     let sellerUrl = 'Unknown';
     if (sellerId !== 'Unknown' && pageUrl) {
       try {
@@ -1061,23 +1666,37 @@
       }
     }
 
-    return [
-      `Title: ${itemData.title || 'No title'}`,
-      `Price: ${itemData.price || 'N/A'}`,
-      `Brand: ${itemData.brand || 'N/A'}`,
-      `Size: ${itemData.size || 'N/A'}`,
-      `Condition: ${itemData.condition || 'N/A'}`,
-      `Location: ${itemData.location || 'Unknown'}`,
+    const lines = [
+      `Title: ${data.title || 'No title'}`,
+      `Price: ${data.price || 'N/A'}`,
+      `Brand: ${data.brand || 'N/A'}`,
+      `Size: ${data.size || 'N/A'}`,
+      `Condition: ${data.condition || 'N/A'}`,
+      `Location: ${data.location || 'Unknown'}`,
+    ];
+
+    if (typeof data.category === 'string' && data.category.trim()) {
+      lines.push(`Category: ${data.category.trim()}`);
+    }
+
+    const safeAttributes = mergeDynamicAttributes([data.attributes]);
+    for (const attr of safeAttributes) {
+      lines.push(`${attr.key}: ${attr.value}`);
+    }
+
+    lines.push(
       `URL Seller: ${sellerUrl}`,
       `URL: ${pageUrl || 'Unknown'}`,
       ``,
       `Description:`,
-      `${itemData.description || 'No description'}`,
+      `${data.description || 'No description'}`,
       ``,
-      `User Name: ${itemData?.user?.name || 'Unknown'}`,
+      `User Name: ${data?.user?.name || 'Unknown'}`,
       `User ID: ${sellerId}`,
-      `Item ID: ${itemData.itemId || 'item'}`,
-    ].join('\n');
+      `Item ID: ${data.itemId || 'item'}`
+    );
+
+    return lines.join('\n');
   }
 
   function extractItemIdFromUrl(pathname) {
@@ -1467,6 +2086,13 @@
       extractBalancedJsonObject,
       parseItemFromFlightChunks,
       parseItemFromNextData,
+      normalizeVintedItem,
+      formatAttributeValue,
+      formatTimestampValue,
+      formatConditionValue,
+      mergeDynamicAttributes,
+      extractDomAttributeRows,
+      extractDomBreadcrumbs,
       fetchItemFromWardrobeApi,
       extractFromJsonLd,
       parseSrcsetUrls,
