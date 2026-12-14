@@ -13,11 +13,12 @@
 // @name:zh-CN   Imaginted - Vinted 图片下载器
 // @name:ja      Imaginted - Vinted 画像ダウンローダー
 // @name:ko      Imaginted - Vinted 이미지 다운로더
+// @name:ro      Imaginted - Descărcător de imagini Vinted
 // @description  Download Vinted images (ZIP or individual). Configurable naming and format with optional 'info.txt' metadata.
 // @description:en Download Vinted images (ZIP or individual). Configurable naming and format with optional 'info.txt' metadata.
 // @description:es Descarga imágenes de Vinted (ZIP o individual). Nombres y formato configurables con metadatos opcionales en 'info.txt'.
 // @description:fr Téléchargez les images Vinted (ZIP ou individuel). Nommage et format configurables avec métadonnées 'info.txt' en option.
-// @description:it Scarica le immagini di Vinted (ZIP o singole). Nome e formato configurabili con metadati opzionali in 'info.txt'.
+// @description:it Scarica le immagini di Vinted (ZIP ou singole). Nome e formato configurabili con metadati opzionali in 'info.txt'.
 // @description:de Vinted-Bilder herunterladen (ZIP oder einzeln). Konfigurierbare Benennung und Format mit optionalen 'info.txt'-Metadaten.
 // @description:nl Download Vinted-afbeeldingen (ZIP of individueel). Configureerbare naamgeving en formaat met optionele 'info.txt'-metadata.
 // @description:pl Pobierz obrazy Vinted (ZIP lub pojedyncze). Konfigurowalne nazewnictwo i format z opcjonalnymi metadanymi 'info.txt'.
@@ -27,398 +28,1452 @@
 // @description:zh-CN 下载Vinted图片（ZIP或单个）。可配置命名和格式，附带可选的“info.txt”元数据。
 // @description:ja Vintedの画像をダウンロード（ZIPまたは個別）。名前付けとフォーマットを設定可能、オプションで'info.txt'メタデータ付き。
 // @description:ko Vinted 이미지 다운로드(ZIP 또는 개별). 구성 가능한 이름 및 형식, 선택적 'info.txt' 메타데이터 포함.
+// @description:ro Descărcați imaginile Vinted (ZIP sau individual). Denumire și format configurabile cu metadate opționale 'info.txt'.
 // @namespace    http://tampermonkey.net/
-// @version      1.0
+// @version      1.2
 // @license      MIT
 // @author       0ctop3dus
-// @match        https://www.vinted.es/*
-// @match        https://www.vinted.fr/*
-// @match        https://www.vinted.be/*
-// @match        https://www.vinted.it/*
-// @match        https://www.vinted.nl/*
-// @match        https://www.vinted.pt/*
-// @match        https://www.vinted.co.uk/*
-// @match        https://www.vinted.de/*
-// @match        https://www.vinted.pl/*
-// @match        https://www.vinted.com/*
+// @match        https://*.vinted.ro/*
+// @match        https://*.vinted.fr/*
+// @match        https://*.vinted.es/*
+// @match        https://*.vinted.de/*
+// @match        https://*.vinted.it/*
+// @match        https://*.vinted.nl/*
+// @match        https://*.vinted.be/*
+// @match        https://*.vinted.pt/*
+// @match        https://*.vinted.pl/*
+// @match        https://*.vinted.co.uk/*
+// @match        https://*.vinted.com/*
+// @match        https://*.vinted.at/*
+// @match        https://*.vinted.cz/*
+// @match        https://*.vinted.sk/*
+// @match        https://*.vinted.lt/*
+// @match        https://*.vinted.se/*
+// @match        https://*.vinted.dk/*
+// @match        https://*.vinted.fi/*
+// @match        https://*.vinted.hu/*
+// @match        https://*.vinted.gr/*
+// @match        https://*.vinted.hr/*
+// @match        https://*.vinted.ie/*
+// @match        https://*.vinted.lu/*
 // @grant        GM_xmlhttpRequest
 // @connect      images1.vinted.net
-// @connect      images2.vinted.net
-// @connect      images3.vinted.net
+// @connect      *.vinted.net
 // @connect      vinted.net
 // @require      https://unpkg.com/@zip.js/zip.js@2.7.44/dist/zip.min.js
 // ==/UserScript==
 
-/* global zip */
+/* global zip, GM_xmlhttpRequest */
 
-// Main userscript wrapper to avoid leaking globals
-(function () {
-    'use strict';
+(function (globalScope) {
+  'use strict';
 
-    // ====== CONFIGURATION ======
-    // Script configuration options (tweak as needed)
+  // ====== CONFIGURATION ======
+  // If true include seller avatar in images.
+  const INCLUDE_AVATAR = false;
 
-    // If true include seller avatar in images (often last image).
-    const INCLUDE_AVATAR = false;
+  // If true include a text file with item metadata inside ZIP or as separate download.
+  const CREATE_INFO_TXT = true;
 
-    // If true include a text file with item metadata inside ZIP or as separate download.
-    const CREATE_INFO_TXT = true;
+  // If true pack images+info into a single ZIP; otherwise download files individually.
+  const USE_ZIP = true;
 
-    // If true pack images+info into a single ZIP; otherwise download files individually.
-    const USE_ZIP = true;
+  // Desired local image format ('jpg', 'png', 'webp'); conversion attempted if server returns different type.
+  const IMAGE_SAVE_FORMAT = 'jpg';
 
-    // Desired local image format; conversion attempted if server returns different type.
-    const IMAGE_SAVE_FORMAT = 'jpg';
+  // Base filename template; placeholders: {seller}, {itemId}, {title}.
+  const NAMING_FORMAT = 'Vinted_{seller}_{itemId}';
 
-    // Base filename template; placeholders: {seller}, {itemId}, {title}.
-    const NAMING_FORMAT = 'Vinted_{seller}_{itemId}';
+  // How long the "Done!" / error state remains on the button (ms).
+  const DONE_TIMEOUT = 5000;
+  // ===========================
 
-    // How long the "Done!" state remains on the button (ms).
-    const DONE_TIMEOUT = 5000;
+  const LOG_PREFIX = '[Imaginted]';
 
-    // ===========================
+  // UI icons used in the floating button (SVG/data URIs).
+  const VDL_ICON_IMG = `<img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI1MjkiIGhlaWdodD0iNTQ2Ij48ZyBzdHJva2UtbGluZWNhcD0iYnV0dCIgc3Ryb2tlPSIjMDAwIiBzdHJva2Utd2lkdGg9IjEyIiBzdHJva2UtbGluZWpvaW49InJvdW5kIj48cGF0aCBzdHlsZT0ib3BhY2l0eToxIiBmaWxsPSIjNjNiM2JlIiBkPSJNMjAwIDMySDMyOFYxMjBIMzQ4TDI2NCAzMDAgMTgwIDEyMEgyMDAgMjAwWiIgc3Ryb2tlLWxpbmVjYXA9InNxdWFyZSIvPjwvZz48ZyBzdHJva2UtbGluZWNhcD0ic3F1YXJlIiBzdHJva2U9IiMwMDAiIHN0cm9rZS13aWR0aD0iMTIiIHN0cm9rZS1saW5lam9pbj0icm91bmQiPjxwYXRoIHN0eWxlPSJvcGFjaXR5OjEiIGZpbGw9IiM2M2IzYmUiIGQ9Ik00MCAxMjBIMTQwTDI2NCAzODYgMzg4IDEyMEg0ODZMMjk4IDUxNkgyMzBaIi8+PC9nPjwvc3ZnPg==" width="28" height="28" style="display:block !important;">`;
+  const VDL_SPINNER_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="20" height="20" style="display:block;animation:vdl-spin 0.8s linear infinite;flex-shrink:0;"><circle cx="12" cy="12" r="9" fill="none" stroke="white" stroke-width="3" stroke-dasharray="30 60" stroke-linecap="round"/></svg>`;
+  const VDL_TICK_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="20" height="20" style="display:block;flex-shrink:0;"><circle cx="12" cy="12" r="10" fill="none" stroke="white" stroke-width="2.5"/><path d="M7 12l3 3 7-7" fill="none" stroke="white" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 
-    // UI icons used in the floating button (SVG/data URIs).
-    const VDL_ICON_IMG = `<img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI1MjkiIGhlaWdodD0iNTQ2Ij48ZyBzdHJva2UtbGluZWNhcD0iYnV0dCIgc3Ryb2tlPSIjMDAwIiBzdHJva2Utd2lkdGg9IjEyIiBzdHJva2UtbGluZWpvaW49InJvdW5kIj48cGF0aCBzdHlsZT0ib3BhY2l0eToxIiBmaWxsPSIjNjNiM2JlIiBkPSJNMjAwIDMySDMyOFYxMjBIMzQ4TDI2NCAzMDAgMTgwIDEyMEgyMDAgMjAwWiIgc3Ryb2tlLWxpbmVjYXA9InNxdWFyZSIvPjwvZz48ZyBzdHJva2UtbGluZWNhcD0ic3F1YXJlIiBzdHJva2U9IiMwMDAiIHN0cm9rZS13aWR0aD0iMTIiIHN0cm9rZS1saW5lam9pbj0icm91bmQiPjxwYXRoIHN0eWxlPSJvcGFjaXR5OjEiIGZpbGw9IiM2M2IzYmUiIGQ9Ik00MCAxMjBIMTQwTDI2NCAzODYgMzg4IDEyMEg0ODZMMjk4IDUxNkgyMzBaIi8+PC9nPjwvc3ZnPg==" width="28" height="28" style="display:block !important;">`;
-    const VDL_SPINNER_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="20" height="20" style="display:block;animation:vdl-spin 0.8s linear infinite;flex-shrink:0;"><circle cx="12" cy="12" r="9" fill="none" stroke="white" stroke-width="3" stroke-dasharray="30 60" stroke-linecap="round"/></svg>`;
-    const VDL_TICK_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="20" height="20" style="display:block;flex-shrink:0;"><circle cx="12" cy="12" r="10" fill="none" stroke="white" stroke-width="2.5"/><path d="M7 12l3 3 7-7" fill="none" stroke="white" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+  // ====== URL, TOKEN & RESOLUTION HELPERS ======
 
-    // Inject UI styles for the floating button (transparent only in initial state)
+  /**
+   * Unescape JSON unicode / HTML entity escapes in an extracted URL without altering
+   * signed CDN paths or stripping `?s=` query parameters.
+   */
+  function decodeEscapedUrl(rawUrl) {
+    if (!rawUrl || typeof rawUrl !== 'string') return '';
+    return rawUrl
+      .trim()
+      .replace(/\\u0026/gi, '&')
+      .replace(/\\u003d/gi, '=')
+      .replace(/\\u002f/gi, '/')
+      .replace(/\\u003a/gi, ':')
+      .replace(/\\\//g, '/')
+      .replace(/&amp;/gi, '&');
+  }
+
+  /**
+   * Check whether a URL points to a Vinted CDN image path (`/t/...` or `/tc/...`).
+   */
+  function isVintedCdnImageUrl(url) {
+    return typeof url === 'string' && /^https:\/\/images\d*\.vinted\.net\/(?:t|tc)\//i.test(url);
+  }
+
+  /**
+   * Extract the unique image token after `/t/` or `/tc/`.
+   */
+  function extractImageToken(url) {
+    if (!url || typeof url !== 'string') return null;
+    const m = url.match(/\/(?:t|tc)\/([^/?#]+)/i);
+    return m ? m[1] : null;
+  }
+
+  /**
+   * Score an image URL's resolution without mutating the URL.
+   * Higher score = higher resolution; full-size unsigned-variant paths rank highest.
+   */
+  function getResolutionScore(url, hint = '') {
+    if (!isVintedCdnImageUrl(url)) return 0;
+    if (hint === 'full_size') return 10000;
+
+    let pathname = '';
+    try {
+      pathname = new URL(url).pathname;
+    } catch {
+      pathname = url.split('?')[0];
+    }
+
+    const afterPrefix = pathname.replace(/^\/(?:t|tc)\//i, '');
+    const segments = afterPrefix.split('/').filter(Boolean);
+    if (segments.length === 2) {
+      // Original full-size CDN layout: /t/<token>/<filename> with no size segment
+      return 9000;
+    }
+
+    const fMatch = pathname.match(/\/f(\d+)(?:\/|$)/i);
+    if (fMatch) {
+      return 1000 + parseInt(fMatch[1], 10);
+    }
+
+    const dimMatch = pathname.match(/\/(\d+)x(\d+)(?:\/|$)/i);
+    if (dimMatch) {
+      const areaScore = Math.round((parseInt(dimMatch[1], 10) * parseInt(dimMatch[2], 10)) / 1000);
+      return Math.min(999, Math.max(10, areaScore));
+    }
+
+    if (hint === 'high_resolution') return 2000;
+    return 100;
+  }
+
+  /**
+   * Select the highest-resolution signed URL verbatim from a Vinted photo object.
+   */
+  function selectBestPhotoUrl(photoObj) {
+    if (!photoObj || typeof photoObj !== 'object') return null;
+    const candidates = [];
+
+    const addCandidate = (raw, hint, thumbWidth, thumbHeight) => {
+      const url = decodeEscapedUrl(raw);
+      if (!isVintedCdnImageUrl(url)) return;
+      let score = getResolutionScore(url, hint);
+      if (thumbWidth && thumbHeight && score < 1000) {
+        score = Math.max(score, Math.min(999, Math.round((thumbWidth * thumbHeight) / 1000)));
+      }
+      candidates.push({ url, score, isFullSize: score >= 9000 });
+    };
+
+    addCandidate(photoObj.full_size_url, 'full_size');
+    addCandidate(photoObj.high_resolution?.url, 'high_resolution');
+    addCandidate(photoObj.url, '');
+    if (Array.isArray(photoObj.thumbnails)) {
+      for (const thumb of photoObj.thumbnails) {
+        if (thumb && thumb.url) {
+          addCandidate(thumb.url, '', thumb.width, thumb.height);
+        }
+      }
+    }
+
+    if (candidates.length === 0) return null;
+    candidates.sort((a, b) => b.score - a.score);
+    return candidates[0];
+  }
+
+  /**
+   * Deduplicate photo candidates by CDN image token while preserving first-seen order
+   * and keeping the highest-scoring signed URL per token.
+   */
+  function mergePhotoCandidates(candidates, { includeAvatar = false, avatarToken = null } = {}) {
+    const tokenOrder = [];
+    const byToken = new Map();
+
+    for (const item of candidates) {
+      const rawUrl = typeof item === 'string' ? item : item?.url;
+      const cleanUrl = decodeEscapedUrl(rawUrl);
+      if (!isVintedCdnImageUrl(cleanUrl)) continue;
+
+      const token = extractImageToken(cleanUrl) || cleanUrl;
+      if (!includeAvatar) {
+        if (avatarToken && token === avatarToken) continue;
+        if (cleanUrl.includes('/users/')) continue;
+      }
+
+      const score = typeof item === 'object' && item && typeof item.score === 'number'
+        ? item.score
+        : getResolutionScore(cleanUrl);
+      const isFullSize = typeof item === 'object' && item && typeof item.isFullSize === 'boolean'
+        ? item.isFullSize
+        : score >= 9000;
+
+      const existing = byToken.get(token);
+      if (!existing) {
+        tokenOrder.push(token);
+        byToken.set(token, { url: cleanUrl, score, isFullSize });
+      } else if (score > existing.score) {
+        byToken.set(token, { url: cleanUrl, score, isFullSize });
+      }
+    }
+
+    return tokenOrder.map((t) => byToken.get(t));
+  }
+
+  // ====== FILENAME & BINARY MIME HELPERS ======
+
+  /**
+   * Sanitize a string for safe cross-platform filenames (`\ / : * ? " < > |` stripped),
+   * preserving international Unicode characters.
+   */
+  function sanitizeFilename(s) {
+    const cleaned = (s || '')
+      .toString()
+      .replace(/[\x00-\x1f\\/:*?"<>|]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .replace(/^[.\s]+|[.\s]+$/g, '')
+      .replace(/\s/g, '_')
+      .slice(0, 120);
+    return cleaned || 'unknown';
+  }
+
+  /**
+   * Format base filename from template and item metadata, ensuring final safety.
+   */
+  function formatName(template, sellerObj, itemId, title) {
+    const replaced = (template || 'Vinted_{seller}_{itemId}')
+      .replace(/\{seller\}/gi, sanitizeFilename(sellerObj?.name || 'seller'))
+      .replace(/\{itemId\}/gi, sanitizeFilename(itemId || 'item'))
+      .replace(/\{title\}/gi, sanitizeFilename(title || 'title'));
+    return sanitizeFilename(replaced);
+  }
+
+  /**
+   * Sniff actual image MIME type from magic bytes, falling back to HTTP/Blob MIME.
+   */
+  function sniffImageMime(bytes, fallbackMime = '') {
+    if (bytes && bytes.length >= 12) {
+      if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+        return 'image/jpeg';
+      }
+      if (
+        bytes[0] === 0x89 &&
+        bytes[1] === 0x50 &&
+        bytes[2] === 0x4e &&
+        bytes[3] === 0x47 &&
+        bytes[4] === 0x0d &&
+        bytes[5] === 0x0a &&
+        bytes[6] === 0x1a &&
+        bytes[7] === 0x0a
+      ) {
+        return 'image/png';
+      }
+      if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) {
+        return 'image/gif';
+      }
+      if (
+        bytes[0] === 0x52 &&
+        bytes[1] === 0x49 &&
+        bytes[2] === 0x46 &&
+        bytes[3] === 0x46 &&
+        bytes[8] === 0x57 &&
+        bytes[9] === 0x45 &&
+        bytes[10] === 0x42 &&
+        bytes[11] === 0x50
+      ) {
+        return 'image/webp';
+      }
+      if (
+        bytes[4] === 0x66 &&
+        bytes[5] === 0x74 &&
+        bytes[6] === 0x79 &&
+        bytes[7] === 0x70 &&
+        bytes[8] === 0x61 &&
+        bytes[9] === 0x76 &&
+        bytes[10] === 0x69
+      ) {
+        return 'image/avif';
+      }
+    }
+
+    const normalized = (fallbackMime || '').split(';')[0].trim().toLowerCase();
+    if (normalized === 'image/jpg') return 'image/jpeg';
+    if (normalized.startsWith('image/')) return normalized;
+    return 'image/jpeg';
+  }
+
+  /**
+   * Map a MIME type to its canonical file extension.
+   */
+  function mimeToExtension(mime) {
+    switch ((mime || '').toLowerCase()) {
+      case 'image/png':
+        return 'png';
+      case 'image/webp':
+        return 'webp';
+      case 'image/gif':
+        return 'gif';
+      case 'image/avif':
+        return 'avif';
+      case 'image/jpeg':
+      case 'image/jpg':
+      default:
+        return 'jpg';
+    }
+  }
+
+  function normalizeTargetMime(format) {
+    const f = (format || 'jpg').toLowerCase();
+    if (f === 'jpg' || f === 'jpeg') return 'image/jpeg';
+    if (f === 'png') return 'image/png';
+    if (f === 'webp') return 'image/webp';
+    return 'image/jpeg';
+  }
+
+  // ====== NEXT.JS RSC FLIGHT & ITEM DATA EXTRACTION ======
+
+  /**
+   * Parse JS string literal at `quoteIdx` inside `push([n, "..."])` handling escapes.
+   */
+  function readJsStringLiteral(text, quoteIdx) {
+    const quote = text[quoteIdx];
+    if (quote !== '"' && quote !== "'") return null;
+
+    let i = quoteIdx + 1;
+    let escaped = false;
+    while (i < text.length) {
+      const ch = text[i];
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === quote) {
+        const rawLiteral = text.slice(quoteIdx, i + 1);
+        if (quote === '"') {
+          try {
+            return { value: JSON.parse(rawLiteral), endIdx: i + 1 };
+          } catch {
+            return null;
+          }
+        }
+        // Single-quoted JS string literal fallback
+        const inner = text.slice(quoteIdx + 1, i);
+        const unescaped = inner
+          .replace(/\\n/g, '\n')
+          .replace(/\\r/g, '\r')
+          .replace(/\\t/g, '\t')
+          .replace(/\\'/g, "'")
+          .replace(/\\"/g, '"')
+          .replace(/\\\\/g, '\\')
+          .replace(/\\u([0-9a-fA-F]{4})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+        return { value: unescaped, endIdx: i + 1 };
+      }
+      i++;
+    }
+    return null;
+  }
+
+  /**
+   * Extract decoded RSC Flight text chunks from `<script>` tags and `window.__next_f`.
+   */
+  function extractFlightTextChunks(doc, win) {
+    const chunks = [];
+
+    if (win && Array.isArray(win.__next_f)) {
+      for (const entry of win.__next_f) {
+        if (Array.isArray(entry) && typeof entry[1] === 'string') {
+          chunks.push(entry[1]);
+        }
+      }
+    }
+
+    if (doc && typeof doc.querySelectorAll === 'function') {
+      const scripts = doc.querySelectorAll('script');
+      for (const s of scripts) {
+        const text = s.textContent || '';
+        if (!text.includes('__next_f.push')) continue;
+
+        let searchIdx = 0;
+        while (true) {
+          const pushPos = text.indexOf('__next_f.push(', searchIdx);
+          if (pushPos === -1) break;
+
+          let cursor = pushPos + '__next_f.push('.length;
+          while (cursor < text.length && /\s/.test(text[cursor])) cursor++;
+          if (text[cursor] !== '[') {
+            searchIdx = cursor + 1;
+            continue;
+          }
+          cursor++;
+          while (cursor < text.length && /\s/.test(text[cursor])) cursor++;
+
+          // Skip channel number/token before first comma
+          const commaPos = text.indexOf(',', cursor);
+          if (commaPos === -1) {
+            searchIdx = cursor + 1;
+            continue;
+          }
+          cursor = commaPos + 1;
+          while (cursor < text.length && /\s/.test(text[cursor])) cursor++;
+
+          const parsedStr = readJsStringLiteral(text, cursor);
+          if (parsedStr) {
+            chunks.push(parsedStr.value);
+            searchIdx = parsedStr.endIdx;
+          } else {
+            searchIdx = cursor + 1;
+          }
+        }
+      }
+    }
+
+    return chunks;
+  }
+
+  /**
+   * Extract a balanced JSON object substring starting at `startIdx` (`{`).
+   */
+  function extractBalancedJsonObject(str, startIdx) {
+    if (!str || str[startIdx] !== '{') return null;
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+
+    for (let i = startIdx; i < str.length; i++) {
+      const ch = str[i];
+      if (inString) {
+        if (escaped) {
+          escaped = false;
+        } else if (ch === '\\') {
+          escaped = true;
+        } else if (ch === '"') {
+          inString = false;
+        }
+        continue;
+      }
+      if (ch === '"') {
+        inString = true;
+      } else if (ch === '{') {
+        depth++;
+      } else if (ch === '}') {
+        depth--;
+        if (depth === 0) {
+          return str.slice(startIdx, i + 1);
+        }
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Return candidate `{` indices enclosing `pos` from innermost to outermost.
+   */
+  function findEnclosingObjectStarts(str, pos, maxLevels = 6) {
+    const rowBoundary = Math.max(0, str.lastIndexOf('\n', pos) + 1);
+    const openStack = [];
+    let inString = false;
+    let escaped = false;
+
+    for (let i = rowBoundary; i < pos; i++) {
+      const ch = str[i];
+      if (inString) {
+        if (escaped) {
+          escaped = false;
+        } else if (ch === '\\') {
+          escaped = true;
+        } else if (ch === '"') {
+          inString = false;
+        }
+        continue;
+      }
+      if (ch === '"') {
+        inString = true;
+      } else if (ch === '{') {
+        openStack.push(i);
+      } else if (ch === '}' && openStack.length > 0) {
+        openStack.pop();
+      }
+    }
+
+    if (openStack.length > 0) {
+      return openStack.slice(-maxLevels).reverse();
+    }
+
+    // Backward heuristic fallback if a Flight row spanned unescaped newlines
+    const fallbackStarts = [];
+    let depth = 0;
+    for (let i = pos - 1; i >= 0 && fallbackStarts.length < maxLevels; i--) {
+      const ch = str[i];
+      if (ch === '}' && str[i - 1] !== '\\') depth++;
+      else if (ch === '{' && str[i - 1] !== '\\') {
+        if (depth === 0) fallbackStarts.push(i);
+        else depth--;
+      }
+    }
+    return fallbackStarts;
+  }
+
+  function formatPriceValue(rawPrice, fallbackCurrency = '') {
+    if (rawPrice == null) return null;
+    if (typeof rawPrice === 'string') {
+      const trimmed = rawPrice.trim();
+      if (!trimmed) return null;
+      if (fallbackCurrency && /^\d+(?:[.,]\d+)?$/.test(trimmed)) {
+        return `${trimmed} ${fallbackCurrency}`.trim();
+      }
+      return trimmed;
+    }
+    if (typeof rawPrice === 'number') {
+      return fallbackCurrency ? `${rawPrice} ${fallbackCurrency}`.trim() : String(rawPrice);
+    }
+    if (typeof rawPrice === 'object') {
+      const amount = rawPrice.amount ?? rawPrice.value ?? rawPrice.numeric;
+      const currency = rawPrice.currency_code || rawPrice.currency || fallbackCurrency || '';
+      if (amount != null && amount !== '') {
+        return currency ? `${amount} ${currency}`.trim() : String(amount);
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Normalize a raw Vinted item object (from RSC Flight, `__NEXT_DATA__`, or Wardrobe API).
+   */
+  function normalizeVintedItem(rawItem, source = 'unknown') {
+    if (!rawItem || typeof rawItem !== 'object') return null;
+
+    const itemId = rawItem.id != null ? String(rawItem.id) : null;
+    const rawPhotos = Array.isArray(rawItem.photos)
+      ? rawItem.photos
+      : rawItem.photo
+        ? [rawItem.photo]
+        : [];
+    const photos = rawPhotos
+      .map((p) => (typeof p === 'string' ? { url: decodeEscapedUrl(p), score: getResolutionScore(decodeEscapedUrl(p)), isFullSize: getResolutionScore(decodeEscapedUrl(p)) >= 9000 } : selectBestPhotoUrl(p)))
+      .filter(Boolean);
+
+    const userObj = rawItem.user && typeof rawItem.user === 'object' ? rawItem.user : {};
+    const avatarBest = selectBestPhotoUrl(userObj.photo) ||
+      (typeof userObj.photo?.url === 'string'
+        ? { url: decodeEscapedUrl(userObj.photo.url), score: getResolutionScore(decodeEscapedUrl(userObj.photo.url)) }
+        : null);
+
+    const brand =
+      (typeof rawItem.brand_title === 'string' && rawItem.brand_title.trim()) ||
+      rawItem.brand_dto?.title ||
+      rawItem.brand?.title ||
+      (typeof rawItem.brand === 'string' ? rawItem.brand.trim() : null) ||
+      null;
+
+    const size =
+      (typeof rawItem.size_title === 'string' && rawItem.size_title.trim()) ||
+      rawItem.size?.title ||
+      (typeof rawItem.size === 'string' ? rawItem.size.trim() : null) ||
+      null;
+
+    const condition =
+      (typeof rawItem.status === 'string' && rawItem.status.trim()) ||
+      (typeof rawItem.condition === 'string' && rawItem.condition.trim()) ||
+      rawItem.status_title ||
+      null;
+
+    const price =
+      formatPriceValue(rawItem.price, rawItem.currency) ||
+      formatPriceValue(rawItem.total_item_price, rawItem.currency) ||
+      formatPriceValue(rawItem.price_numeric, rawItem.currency);
+
+    const locationParts = [rawItem.city || userObj.city, rawItem.country || userObj.country_title]
+      .filter((v) => typeof v === 'string' && v.trim());
+
+    return {
+      itemId,
+      title: typeof rawItem.title === 'string' ? rawItem.title.trim() : null,
+      price,
+      brand,
+      size,
+      condition,
+      description: typeof rawItem.description === 'string' ? rawItem.description.trim() : null,
+      location: locationParts.length > 0 ? locationParts.join(', ') : (rawItem.location || null),
+      user: {
+        id: userObj.id != null ? String(userObj.id) : (rawItem.user_id != null ? String(rawItem.user_id) : null),
+        name: userObj.login || userObj.username || null,
+        photoUrl: avatarBest?.url || null,
+      },
+      photos,
+      source,
+    };
+  }
+
+  /**
+   * Search parsed Flight chunks for the item matching `targetItemId`.
+   */
+  function parseItemFromFlightChunks(chunks, targetItemId) {
+    if (!Array.isArray(chunks) || chunks.length === 0 || !targetItemId) return null;
+    const stream = chunks.join('\n');
+    const escapedId = String(targetItemId).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const idRegex = new RegExp(`"id"\\s*:\\s*(?:${escapedId}(?=\\s*[,}])|"${escapedId}")`, 'g');
+
+    let bestMatch = null;
+    let match;
+    while ((match = idRegex.exec(stream)) !== null) {
+      const starts = findEnclosingObjectStarts(stream, match.index, 6);
+      for (const startIdx of starts) {
+        const jsonSlice = extractBalancedJsonObject(stream, startIdx);
+        if (!jsonSlice) continue;
+        try {
+          const parsed = JSON.parse(jsonSlice);
+          const candidates = [parsed, parsed?.item, parsed?.props?.item].filter(Boolean);
+          for (const candidate of candidates) {
+            if (
+              candidate &&
+              typeof candidate === 'object' &&
+              String(candidate.id) === String(targetItemId) &&
+              (Array.isArray(candidate.photos) || (candidate.title && candidate.user))
+            ) {
+              const normalized = normalizeVintedItem(candidate, 'next_f');
+              if (!bestMatch || normalized.photos.length > bestMatch.photos.length) {
+                bestMatch = normalized;
+              }
+            }
+          }
+          if (bestMatch && bestMatch.photos.length > 0) {
+            return bestMatch;
+          }
+        } catch {
+          // Ignore partial/non-JSON slices and inspect outer enclosing objects
+        }
+      }
+    }
+
+    return bestMatch;
+  }
+
+  /**
+   * Legacy `#__NEXT_DATA__` fallback extraction verified against `targetItemId`.
+   */
+  function parseItemFromNextData(doc, targetItemId) {
+    const nextDataEl = doc?.getElementById?.('__NEXT_DATA__');
+    if (!nextDataEl || !nextDataEl.textContent) return null;
+    try {
+      const parsed = JSON.parse(nextDataEl.textContent);
+      const item = parsed?.props?.pageProps?.item || parsed?.props?.pageProps?.initialState?.item;
+      if (item && (!targetItemId || String(item.id) === String(targetItemId))) {
+        return normalizeVintedItem(item, 'next_data');
+      }
+    } catch {
+      // Ignore malformed __NEXT_DATA__
+    }
+    return null;
+  }
+
+  // ====== STAGE 2: SELLER PUBLIC WARDROBE API FALLBACK ======
+
+  /**
+   * Query `/api/v2/users/{user_id}/items` with same-origin credentials to recover
+   * `full_size_url` photos or SPA-navigated item details.
+   */
+  async function fetchItemFromWardrobeApi(userId, targetItemId, origin, fetchImpl) {
+    const fetcher = fetchImpl || (typeof fetch === 'function' ? fetch : null);
+    if (!fetcher || !userId || !/^\d+$/.test(String(userId)) || !targetItemId || !origin) {
+      return null;
+    }
+
+    const maxPages = 3;
+    for (let page = 1; page <= maxPages; page++) {
+      const endpoint = `${origin}/api/v2/users/${encodeURIComponent(userId)}/items?page=${page}&per_page=20`;
+      try {
+        const res = await fetcher(endpoint, {
+          method: 'GET',
+          credentials: 'include',
+          headers: { Accept: 'application/json' },
+        });
+        if (!res.ok) {
+          console.warn(`${LOG_PREFIX} Wardrobe API fallback HTTP ${res.status} on page ${page}`);
+          break;
+        }
+        const data = await res.json();
+        const items = Array.isArray(data?.items) ? data.items : [];
+        const found = items.find((it) => it && String(it.id) === String(targetItemId));
+        if (found) {
+          console.info(`${LOG_PREFIX} Recovered item ${targetItemId} from seller wardrobe API (page ${page}).`);
+          return normalizeVintedItem(found, 'wardrobe_api');
+        }
+        const totalPages = data?.pagination?.total_pages;
+        if (items.length < 20 || (typeof totalPages === 'number' && page >= totalPages)) {
+          break;
+        }
+      } catch (err) {
+        console.warn(`${LOG_PREFIX} Wardrobe API fallback failed:`, err);
+        break;
+      }
+    }
+
+    return null;
+  }
+
+  // ====== STAGE 3: JSON-LD & RENDERED DOM FALLBACK ======
+
+  function extractFromJsonLd(doc, targetItemId) {
+    if (!doc || typeof doc.querySelectorAll !== 'function') return null;
+    const ldScripts = doc.querySelectorAll('script[type="application/ld+json"]');
+    const photos = [];
+    let meta = {};
+
+    for (const s of ldScripts) {
+      try {
+        const json = JSON.parse(s.textContent);
+        const queue = Array.isArray(json) ? [...json] : [json];
+        while (queue.length > 0) {
+          const entry = queue.shift();
+          if (!entry || typeof entry !== 'object') continue;
+          if (Array.isArray(entry['@graph'])) {
+            queue.push(...entry['@graph']);
+          }
+          if (entry['@type'] === 'Product') {
+            if (targetItemId && typeof entry.url === 'string') {
+              const m = entry.url.match(/\/items\/(\d+)/);
+              if (m && m[1] !== String(targetItemId)) continue;
+            }
+            const imgs = Array.isArray(entry.image) ? entry.image : entry.image ? [entry.image] : [];
+            for (const imgUrl of imgs) {
+              const decoded = decodeEscapedUrl(typeof imgUrl === 'string' ? imgUrl : imgUrl?.url || '');
+              if (isVintedCdnImageUrl(decoded)) {
+                photos.push({
+                  url: decoded,
+                  score: getResolutionScore(decoded),
+                  isFullSize: getResolutionScore(decoded) >= 9000,
+                });
+              }
+            }
+            const offer = Array.isArray(entry.offers) ? entry.offers[0] : entry.offers;
+            meta = {
+              title: meta.title || (typeof entry.name === 'string' ? entry.name.trim() : null),
+              description: meta.description || (typeof entry.description === 'string' ? entry.description.trim() : null),
+              brand: meta.brand || (typeof entry.brand === 'string' ? entry.brand.trim() : entry.brand?.name || null),
+              condition: meta.condition || entry.itemCondition || null,
+              price: meta.price || formatPriceValue(offer?.price, offer?.priceCurrency),
+            };
+          }
+        }
+      } catch {
+        // Ignore malformed JSON-LD block
+      }
+    }
+
+    if (photos.length === 0 && !meta.title && !meta.description) return null;
+    return { ...meta, photos, source: 'json_ld' };
+  }
+
+  /**
+   * Parse an HTML `srcset` attribute safely without breaking on URL query parameters,
+   * returning entries sorted highest-descriptor first.
+   */
+  function parseSrcsetUrls(srcset) {
+    if (!srcset || typeof srcset !== 'string') return [];
+    const parts = srcset.split(/,\s+(?=https?:\/\/)/i);
+    const entries = [];
+    for (const part of parts) {
+      const tokens = part.trim().split(/\s+/);
+      if (!tokens[0]) continue;
+      const url = decodeEscapedUrl(tokens[0]);
+      if (!isVintedCdnImageUrl(url)) continue;
+      const desc = tokens[1] || '';
+      let descriptorBonus = 0;
+      const wMatch = desc.match(/^(\d+)w$/i);
+      const xMatch = desc.match(/^(\d+(?:\.\d+)?)x$/i);
+      if (wMatch) descriptorBonus = parseInt(wMatch[1], 10);
+      else if (xMatch) descriptorBonus = Math.round(parseFloat(xMatch[1]) * 1000);
+      const score = Math.max(getResolutionScore(url), descriptorBonus);
+      entries.push({ url, score, isFullSize: getResolutionScore(url) >= 9000 });
+    }
+    entries.sort((a, b) => b.score - a.score);
+    return entries;
+  }
+
+  function extractSellerFromDom(doc, origin) {
+    const profileNameEl = doc.querySelector('[data-testid="profile-username"]');
+    const name = profileNameEl ? profileNameEl.textContent.trim() : null;
+    let id = null;
+
+    const candidateLinks = [];
+    if (profileNameEl) {
+      let el = profileNameEl;
+      while (el && el !== doc.body) {
+        if (el.tagName === 'A' && el.getAttribute('href')) {
+          candidateLinks.push(el.getAttribute('href'));
+          break;
+        }
+        el = el.parentElement;
+      }
+    }
+    const memberLink = doc.querySelector('a[href*="/member/"], a[href*="/members/"]');
+    if (memberLink && memberLink.getAttribute('href')) {
+      candidateLinks.push(memberLink.getAttribute('href'));
+    }
+
+    for (const href of candidateLinks) {
+      try {
+        const parsed = new URL(href, origin || 'https://www.vinted.com');
+        const m = parsed.pathname.match(/\/member(?:s)?\/(\d+)/);
+        if (m && /^\d{4,12}$/.test(m[1])) {
+          id = m[1];
+          break;
+        }
+      } catch {
+        // Ignore invalid URL
+      }
+    }
+
+    const avatarEl =
+      profileNameEl?.closest('div, a')?.querySelector('img') ||
+      doc.querySelector('[data-testid="avatar--img"]') ||
+      doc.querySelector('.profile-avatar img') ||
+      doc.querySelector('a[href*="/member"] img');
+
+    let photoUrl = null;
+    if (avatarEl) {
+      const srcsetTop = parseSrcsetUrls(avatarEl.getAttribute?.('srcset') || '');
+      const rawAvatar = srcsetTop[0]?.url || avatarEl.currentSrc || avatarEl.src || avatarEl.getAttribute?.('data-src');
+      const decoded = decodeEscapedUrl(rawAvatar || '');
+      if (isVintedCdnImageUrl(decoded)) photoUrl = decoded;
+    }
+
+    return { id, name, photoUrl };
+  }
+
+  function extractTextBySelectors(doc, selectors) {
+    for (const sel of selectors) {
+      const el = doc.querySelector(sel);
+      if (el) {
+        const txt = (el.innerText || el.textContent || '').trim();
+        if (txt) return txt;
+      }
+    }
+    return null;
+  }
+
+  function extractFromDom(doc, win) {
+    if (!doc || typeof doc.querySelectorAll !== 'function') return null;
+
+    const origin = win?.location?.origin || 'https://www.vinted.com';
+    const photos = [];
+    const domNodes = doc.querySelectorAll(
+      '.item-photos img, [data-testid="item-photos"] img, [data-testid*="item-photo"] img, [class*="item-photos"] img, [class*="ItemPhotos"] img, figure img, a[href*="vinted.net/t/"], a[href*="vinted.net/tc/"]'
+    );
+
+    for (const el of domNodes) {
+      const srcset = el.getAttribute?.('srcset');
+      if (srcset) {
+        photos.push(...parseSrcsetUrls(srcset));
+      }
+      const raw = el.getAttribute?.('href') || el.currentSrc || el.src || el.getAttribute?.('data-src');
+      const decoded = decodeEscapedUrl(raw || '');
+      if (isVintedCdnImageUrl(decoded)) {
+        const score = getResolutionScore(decoded);
+        photos.push({ url: decoded, score, isFullSize: score >= 9000 });
+      }
+    }
+
+    const title = extractTextBySelectors(doc, [
+      '.details-list--main-info h1',
+      '[data-testid="item-title"]',
+      'h1',
+    ]);
+
+    const price = extractTextBySelectors(doc, [
+      '[data-testid="total-combined-price"]',
+      '[data-testid="item-price"]',
+      '.item-price',
+    ]);
+
+    const brand = extractTextBySelectors(doc, [
+      '[data-testid="item-attributes-brand"] [itemprop="name"]',
+      '[data-testid="item-attributes-brand"] span:last-child',
+      '[itemprop="brand"]',
+    ]);
+
+    const size = extractTextBySelectors(doc, [
+      '[data-testid="item-attributes-size"] span:last-child',
+      '[itemprop="size"]',
+    ]);
+
+    const condition = extractTextBySelectors(doc, [
+      '[data-testid="item-attributes-status"] span:last-child',
+      '[itemprop="itemCondition"]',
+    ]);
+
+    const location = extractTextBySelectors(doc, [
+      '[data-testid="seller-location"]',
+      '.seller-location',
+    ]);
+
+    let description = null;
+    for (const sel of [
+      '[itemprop="description"]',
+      '[data-testid="item-description"]',
+      '.u-text-wrap',
+      '.web_ui__Text__format',
+    ]) {
+      const el = doc.querySelector(sel);
+      if (el) {
+        const clone = el.cloneNode(true);
+        clone.querySelectorAll?.('button').forEach((btn) => btn.remove());
+        const txt = (clone.innerText || clone.textContent || '').trim();
+        if (txt && txt.length >= 5) {
+          description = txt.replace(/\r\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+          break;
+        }
+      }
+    }
+
+    return {
+      title,
+      price,
+      brand,
+      size,
+      condition,
+      location,
+      description,
+      user: extractSellerFromDom(doc, origin),
+      photos,
+      source: 'dom',
+    };
+  }
+
+  /**
+   * Multi-stage item & photo orchestrator:
+   * 1. Next.js RSC Flight (`__next_f`) and `#__NEXT_DATA__`
+   * 2. Seller public wardrobe API fallback (if missing or low-res only)
+   * 3. JSON-LD + rendered DOM fallback
+   */
+  async function extractItemPayload({
+    doc = typeof document !== 'undefined' ? document : null,
+    win = typeof window !== 'undefined' ? window : null,
+    itemId,
+    includeAvatar = INCLUDE_AVATAR,
+    fetchImpl,
+  } = {}) {
+    const resolvedItemId = itemId || extractItemIdFromUrl(win?.location?.pathname || '');
+    const origin = win?.location?.origin || '';
+
+    const flightChunks = extractFlightTextChunks(doc, win);
+    let primary = parseItemFromFlightChunks(flightChunks, resolvedItemId);
+    if (!primary) {
+      primary = parseItemFromNextData(doc, resolvedItemId);
+    }
+
+    const domData = extractFromDom(doc, win) || { user: {}, photos: [] };
+    const jsonLdData = extractFromJsonLd(doc, resolvedItemId) || { photos: [] };
+
+    const sellerId = primary?.user?.id || domData.user?.id || null;
+    const hasFullSizePrimary = primary?.photos?.some((p) => p.isFullSize) || false;
+
+    let wardrobeData = null;
+    if (sellerId && (!primary || primary.photos.length === 0 || !hasFullSizePrimary)) {
+      wardrobeData = await fetchItemFromWardrobeApi(sellerId, resolvedItemId, origin, fetchImpl);
+    }
+
+    const avatarUrl =
+      wardrobeData?.user?.photoUrl ||
+      primary?.user?.photoUrl ||
+      domData.user?.photoUrl ||
+      null;
+    const avatarToken = extractImageToken(avatarUrl);
+
+    // Combine structured sources in priority order; only mix in JSON-LD/DOM photos if structured sources returned none
+    const structuredCandidates = [
+      ...(wardrobeData?.photos || []),
+      ...(primary?.photos || []),
+    ];
+    const allCandidates = structuredCandidates.length > 0
+      ? structuredCandidates
+      : [...jsonLdData.photos, ...(domData.photos || [])];
+
+    if (structuredCandidates.length === 0) {
+      console.info(`${LOG_PREFIX} Using JSON-LD/DOM photo fallback for item ${resolvedItemId}.`);
+    }
+
+    let mergedPhotos = mergePhotoCandidates(allCandidates, { includeAvatar, avatarToken });
+    if (includeAvatar && avatarUrl && isVintedCdnImageUrl(avatarUrl)) {
+      const hasAvatar = avatarToken && mergedPhotos.some((p) => extractImageToken(p.url) === avatarToken);
+      if (!hasAvatar) {
+        mergedPhotos = [
+          ...mergedPhotos,
+          { url: avatarUrl, score: getResolutionScore(avatarUrl), isFullSize: getResolutionScore(avatarUrl) >= 9000 },
+        ];
+      }
+    }
+
+    const pickField = (...vals) => vals.find((v) => typeof v === 'string' && v.trim()) || null;
+
+    return {
+      itemId: resolvedItemId,
+      title: pickField(primary?.title, wardrobeData?.title, jsonLdData.title, domData.title) || 'No title',
+      price: pickField(primary?.price, wardrobeData?.price, jsonLdData.price, domData.price) || 'N/A',
+      brand: pickField(primary?.brand, wardrobeData?.brand, jsonLdData.brand, domData.brand) || 'N/A',
+      size: pickField(primary?.size, wardrobeData?.size, domData.size) || 'N/A',
+      condition: pickField(primary?.condition, wardrobeData?.condition, jsonLdData.condition, domData.condition) || 'N/A',
+      description: pickField(primary?.description, wardrobeData?.description, jsonLdData.description, domData.description) || 'No description',
+      location: pickField(primary?.location, wardrobeData?.location, domData.location) || 'Unknown',
+      user: {
+        id: pickField(primary?.user?.id, wardrobeData?.user?.id, domData.user?.id) || 'Unknown',
+        name: pickField(primary?.user?.name, wardrobeData?.user?.name, domData.user?.name) || 'Unknown',
+        photoUrl: avatarUrl,
+      },
+      photos: mergedPhotos,
+      sourcesUsed: [
+        primary?.source,
+        wardrobeData?.source,
+        structuredCandidates.length === 0 ? (jsonLdData.photos.length ? 'json_ld' : 'dom') : null,
+      ].filter(Boolean),
+    };
+  }
+
+  /**
+   * Build the `info.txt` content string from normalized item metadata.
+   */
+  function buildInfoTxt(itemData, pageUrl = '') {
+    const sellerId = itemData?.user?.id || 'Unknown';
+    let sellerUrl = 'Unknown';
+    if (sellerId !== 'Unknown' && pageUrl) {
+      try {
+        sellerUrl = `${new URL(pageUrl).origin}/member/${sellerId}`;
+      } catch {
+        sellerUrl = `/member/${sellerId}`;
+      }
+    }
+
+    return [
+      `Title: ${itemData.title || 'No title'}`,
+      `Price: ${itemData.price || 'N/A'}`,
+      `Brand: ${itemData.brand || 'N/A'}`,
+      `Size: ${itemData.size || 'N/A'}`,
+      `Condition: ${itemData.condition || 'N/A'}`,
+      `Location: ${itemData.location || 'Unknown'}`,
+      `URL Seller: ${sellerUrl}`,
+      `URL: ${pageUrl || 'Unknown'}`,
+      ``,
+      `Description:`,
+      `${itemData.description || 'No description'}`,
+      ``,
+      `User Name: ${itemData?.user?.name || 'Unknown'}`,
+      `User ID: ${sellerId}`,
+      `Item ID: ${itemData.itemId || 'item'}`,
+    ].join('\n');
+  }
+
+  function extractItemIdFromUrl(pathname) {
+    const path = pathname ?? (typeof window !== 'undefined' ? window.location.pathname : '');
+    const m = String(path).match(/\/items\/(\d+)/);
+    return m ? m[1] : 'item';
+  }
+
+  // ====== FETCH, CONVERSION & SAVE PIPELINE ======
+
+  function parseHeaderContentType(responseHeaders) {
+    if (!responseHeaders || typeof responseHeaders !== 'string') return '';
+    const match = responseHeaders.match(/^content-type:\s*([^\r\n;]+)/im);
+    return match ? match[1].trim().toLowerCase() : '';
+  }
+
+  /**
+   * Fetch image binary blob via `GM_xmlhttpRequest` (bypassing CDN CORS tainting)
+   * with exponential backoff and proper timeout handling.
+   */
+  async function fetchBlobWithRetries(url, retries = 3, timeout = 60000) {
+    for (let attempt = 0; attempt <= retries; attempt++) {
+      try {
+        const result = await new Promise((resolve, reject) => {
+          GM_xmlhttpRequest({
+            method: 'GET',
+            url,
+            responseType: 'blob',
+            timeout,
+            onload: (r) => {
+              if (r.status >= 200 && r.status < 300 && r.response && r.response.size > 0) {
+                resolve({
+                  blob: r.response,
+                  headerMime: parseHeaderContentType(r.responseHeaders),
+                });
+              } else {
+                reject(new Error(`HTTP ${r.status || 'empty response'}`));
+              }
+            },
+            onerror: () => reject(new Error('Network error')),
+            ontimeout: () => reject(new Error('Request timed out')),
+          });
+        });
+        return result;
+      } catch (err) {
+        if (attempt === retries) throw err;
+        const backoffMs = 500 * Math.pow(2, attempt);
+        console.warn(`${LOG_PREFIX} Retry ${attempt + 1}/${retries} for ${url} after error: ${err.message}`);
+        await new Promise((res) => setTimeout(res, backoffMs));
+      }
+    }
+  }
+
+  /**
+   * Convert an image blob to `jpg`, `png`, or `webp` using an offscreen `<canvas>`.
+   */
+  function blobToDesiredFormat(blob, format = 'jpg', quality = 0.92) {
+    return new Promise((resolve, reject) => {
+      const objUrl = URL.createObjectURL(blob);
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const canvas = document.createElement('canvas');
+          canvas.width = img.naturalWidth || img.width;
+          canvas.height = img.naturalHeight || img.height;
+          const ctx = canvas.getContext('2d');
+          const mime = normalizeTargetMime(format);
+          if (mime === 'image/jpeg') {
+            // Paint white backdrop so transparent PNG/WEBP images do not turn black in JPEG
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+          }
+          ctx.drawImage(img, 0, 0);
+          canvas.toBlob(
+            (converted) => {
+              URL.revokeObjectURL(objUrl);
+              if (converted) resolve(converted);
+              else reject(new Error('Canvas toBlob returned null'));
+            },
+            mime,
+            mime === 'image/png' ? undefined : quality
+          );
+        } catch (e) {
+          URL.revokeObjectURL(objUrl);
+          reject(e);
+        }
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(objUrl);
+        reject(new Error('Image decode error'));
+      };
+      img.src = objUrl;
+    });
+  }
+
+  /**
+   * Detect actual downloaded binary MIME type and convert if needed, guaranteeing
+   * the returned file extension matches the final blob's actual format.
+   */
+  async function prepareImageBlob(blob, headerMime = '', desiredFormat = IMAGE_SAVE_FORMAT) {
+    let headBytes = null;
+    try {
+      const slice = blob.slice(0, 16);
+      headBytes = new Uint8Array(await slice.arrayBuffer());
+    } catch {
+      headBytes = null;
+    }
+
+    const actualMime = sniffImageMime(headBytes, blob.type || headerMime);
+    const targetMime = normalizeTargetMime(desiredFormat);
+
+    if (actualMime === targetMime) {
+      return { blob, mime: actualMime, ext: mimeToExtension(actualMime) };
+    }
+
+    try {
+      const converted = await blobToDesiredFormat(blob, desiredFormat, 0.92);
+      return { blob: converted, mime: targetMime, ext: mimeToExtension(targetMime) };
+    } catch (err) {
+      console.warn(`${LOG_PREFIX} Format conversion (${actualMime} -> ${targetMime}) failed, keeping original:`, err);
+      return { blob, mime: actualMime, ext: mimeToExtension(actualMime) };
+    }
+  }
+
+  function triggerBrowserDownload(blob, filename) {
+    const urlObj = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = urlObj;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => {
+      URL.revokeObjectURL(urlObj);
+      a.remove();
+    }, 5000);
+  }
+
+  async function processAndSave(itemData, btn) {
+    const urls = (itemData.photos || []).map((p) => p.url);
+    const baseName = formatName(NAMING_FORMAT, itemData.user, itemData.itemId, itemData.title);
+    const infoText = CREATE_INFO_TXT ? buildInfoTxt(itemData, window.location.href) : null;
+
+    const zipWriter = USE_ZIP ? new zip.ZipWriter(new zip.BlobWriter('application/zip')) : null;
+    if (CREATE_INFO_TXT) {
+      if (USE_ZIP) {
+        await zipWriter.add(`${baseName}.txt`, new zip.TextReader(infoText));
+      } else {
+        triggerBrowserDownload(new Blob([infoText], { type: 'text/plain;charset=utf-8' }), `${baseName}.txt`);
+      }
+    }
+
+    let downloaded = 0;
+    for (let i = 0; i < urls.length; i++) {
+      if (btn) {
+        btn.classList.add('vdl-btn-progress');
+        btn.innerHTML = `${VDL_SPINNER_SVG}<span>${i + 1}/${urls.length}</span>`;
+      }
+      try {
+        const { blob, headerMime } = await fetchBlobWithRetries(urls[i], 3, 60000);
+        const prepared = await prepareImageBlob(blob, headerMime, IMAGE_SAVE_FORMAT);
+        const index = String(downloaded + 1).padStart(2, '0');
+        const filename = `${baseName}_${index}.${prepared.ext}`;
+
+        if (USE_ZIP) {
+          await zipWriter.add(filename, new zip.BlobReader(prepared.blob));
+        } else {
+          triggerBrowserDownload(prepared.blob, filename);
+        }
+        downloaded++;
+      } catch (err) {
+        console.warn(`${LOG_PREFIX} Failed photo ${i + 1}/${urls.length}:`, err);
+      }
+    }
+
+    if (downloaded === 0) {
+      if (zipWriter) {
+        try { await zipWriter.close(); } catch { /* ignore */ }
+      }
+      return 0;
+    }
+
+    if (USE_ZIP) {
+      if (btn) btn.innerHTML = `${VDL_SPINNER_SVG}<span>ZIP...</span>`;
+      const finalBlob = await zipWriter.close();
+      triggerBrowserDownload(finalBlob, `${baseName}.zip`);
+    }
+
+    return downloaded;
+  }
+
+  // ====== UI & SPA ROUTING ======
+
+  function findPhotoContainer(doc) {
+    return (
+      doc.querySelector('.item-photos') ||
+      doc.querySelector('[data-testid="item-photos"]') ||
+      doc.querySelector('[class*="item-photos"]') ||
+      doc.querySelector('[class*="ItemPhotos"]') ||
+      doc.querySelector('.item-description') ||
+      doc.querySelector('[data-testid="item-description"]')
+    );
+  }
+
+  function mountOrUpgradeButton() {
+    const currentItemId = extractItemIdFromUrl(window.location.pathname);
+    const container = findPhotoContainer(document);
+    let btn = document.getElementById('vdl-item-btn');
+
+    if (btn && btn.getAttribute('data-item-id') === currentItemId) {
+      // Upgrade fallback fixed button into photo container once React mounts it
+      if (container && btn.classList.contains('vdl-btn-fixed')) {
+        container.style.setProperty('position', 'relative', 'important');
+        btn.classList.remove('vdl-btn-fixed');
+        btn.classList.add('vdl-btn-float');
+        container.prepend(btn);
+      }
+      return;
+    }
+
+    if (btn) btn.remove();
+
+    btn = document.createElement('button');
+    btn.id = 'vdl-item-btn';
+    btn.type = 'button';
+    btn.title = 'Download Vinted images';
+    btn.setAttribute('data-item-id', currentItemId);
+    btn.innerHTML = VDL_ICON_IMG;
+
+    if (container) {
+      container.style.setProperty('position', 'relative', 'important');
+      btn.className = 'vdl-btn vdl-btn-float';
+      btn.style.setProperty('border', '2px solid #63b3be', 'important');
+      container.prepend(btn);
+    } else {
+      btn.className = 'vdl-btn vdl-btn-fixed';
+      btn.style.setProperty('border', '2px solid #63b3be', 'important');
+      document.body.appendChild(btn);
+    }
+
+    btn.onclick = async (e) => {
+      if (e) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+      btn.disabled = true;
+      btn.classList.add('vdl-btn-progress');
+      btn.innerHTML = `${VDL_SPINNER_SVG}<span>...</span>`;
+
+      try {
+        const itemData = await extractItemPayload({
+          doc: document,
+          win: window,
+          itemId: extractItemIdFromUrl(window.location.pathname),
+          includeAvatar: INCLUDE_AVATAR,
+        });
+
+        if (!itemData.photos || itemData.photos.length === 0) {
+          console.error(`${LOG_PREFIX} No images found for item ${itemData.itemId}. Sources checked:`, itemData.sourcesUsed);
+          alert('No images found on this listing.');
+          btn.classList.remove('vdl-btn-progress');
+          btn.innerHTML = VDL_ICON_IMG;
+          btn.disabled = false;
+          return;
+        }
+
+        const count = await processAndSave(itemData, btn);
+        if (count > 0) {
+          btn.classList.add('vdl-btn-progress');
+          btn.innerHTML = `${VDL_TICK_SVG}<span>Done! (${count})</span>`;
+        } else {
+          btn.classList.add('vdl-btn-progress');
+          btn.innerHTML = `<span>Failed (0/${itemData.photos.length})</span>`;
+          console.error(`${LOG_PREFIX} All ${itemData.photos.length} image downloads failed.`);
+        }
+      } catch (err) {
+        console.error(`${LOG_PREFIX} Unexpected error during download:`, err);
+        btn.classList.add('vdl-btn-progress');
+        btn.innerHTML = `<span>Error</span>`;
+      }
+
+      setTimeout(() => {
+        if (!document.body.contains(btn)) return;
+        btn.innerHTML = VDL_ICON_IMG;
+        btn.classList.remove('vdl-btn-progress');
+        btn.disabled = false;
+      }, DONE_TIMEOUT);
+    };
+  }
+
+  let lastPathname = '';
+
+  function route() {
+    const pathname = window.location.pathname || '';
+    const isItemPage = /\/items\/\d+/.test(pathname);
+    const existingBtn = document.getElementById('vdl-item-btn');
+
+    if (!isItemPage) {
+      if (existingBtn) existingBtn.remove();
+      lastPathname = pathname;
+      return;
+    }
+
+    const currentItemId = extractItemIdFromUrl(pathname);
+    if (existingBtn && existingBtn.getAttribute('data-item-id') !== currentItemId) {
+      existingBtn.remove();
+    }
+
+    lastPathname = pathname;
+    mountOrUpgradeButton();
+  }
+
+  function installSpaHooks() {
+    if (window.__imagintedSpaHooked) return;
+    window.__imagintedSpaHooked = true;
+
+    const notifyRoute = () => window.dispatchEvent(new Event('imaginted:locationchange'));
+
+    const origPushState = history.pushState;
+    history.pushState = function (...args) {
+      const ret = origPushState.apply(this, args);
+      notifyRoute();
+      return ret;
+    };
+
+    const origReplaceState = history.replaceState;
+    history.replaceState = function (...args) {
+      const ret = origReplaceState.apply(this, args);
+      notifyRoute();
+      return ret;
+    };
+
+    window.addEventListener('popstate', notifyRoute);
+    window.addEventListener('hashchange', notifyRoute);
+    window.addEventListener('imaginted:locationchange', () => {
+      if (window.location.pathname !== lastPathname) {
+        route();
+      }
+    });
+  }
+
+  function bootstrapBrowserUi() {
     const style = document.createElement('style');
     style.innerHTML = `
-        @keyframes vdl-spin{100%{transform:rotate(360deg)}}
-        .vdl-btn{background-color:rgba(136,201,209,0.6)!important;color:white!important;padding:0!important;border-radius:6px!important;cursor:pointer!important;z-index:10!important;display:flex!important;align-items:center!important;justify-content:center!important;width:36px!important;height:36px!important;min-width:36px!important;max-width:36px!important;box-sizing:border-box!important;transition:background-color 0.18s ease,border-color 0.18s ease,box-shadow 0.18s ease,transform 0.12s ease;border:2px solid rgba(99,179,190,0.6)!important;-webkit-appearance:none!important;outline:none!important;will-change:background-color,border-color,box-shadow}
-        .vdl-btn:hover{background-color:rgba(136,201,209,1)!important;border-color:rgba(99,179,190,1)!important;box-shadow:0 6px 14px rgba(99,179,190,0.12)!important;transform:translateY(-1px)}
-        .vdl-btn-progress{background-color:rgba(136,201,209,1)!important;border-color:rgba(99,179,190,1)!important;box-shadow:0 6px 14px rgba(99,179,190,0.12)!important;padding:0 12px!important;gap:8px!important;width:auto!important;min-width:110px!important;max-width:none!important}
-        .vdl-btn:disabled{background-color:rgba(136,201,209,1)!important;cursor:not-allowed!important;border-color:rgba(99,179,190,1)!important;box-shadow:none!important}
-        .vdl-btn-float{position:absolute!important;top:10px!important;left:10px!important}
-        .item-photos{position:relative!important}
+      @keyframes vdl-spin{100%{transform:rotate(360deg)}}
+      .vdl-btn{background-color:rgba(136,201,209,0.9)!important;color:white!important;padding:0!important;border-radius:6px!important;cursor:pointer!important;z-index:99999!important;display:flex!important;align-items:center!important;justify-content:center!important;width:36px!important;height:36px!important;min-width:36px!important;max-width:36px!important;box-sizing:border-box!important;transition:background-color 0.18s ease,border-color 0.18s ease,box-shadow 0.18s ease,transform 0.12s ease;border:2px solid rgba(99,179,190,0.6)!important;-webkit-appearance:none!important;outline:none!important;will-change:background-color,border-color,box-shadow}
+      .vdl-btn:hover{background-color:rgba(136,201,209,1)!important;border-color:rgba(99,179,190,1)!important;box-shadow:0 6px 14px rgba(99,179,190,0.12)!important;transform:translateY(-1px)}
+      .vdl-btn-progress{background-color:rgba(136,201,209,1)!important;border-color:rgba(99,179,190,1)!important;box-shadow:0 6px 14px rgba(99,179,190,0.12)!important;padding:0 12px!important;gap:8px!important;width:auto!important;min-width:110px!important;max-width:none!important}
+      .vdl-btn:disabled{background-color:rgba(136,201,209,1)!important;cursor:not-allowed!important;border-color:rgba(99,179,190,1)!important;box-shadow:none!important}
+      .vdl-btn-float{position:absolute!important;top:10px!important;left:10px!important}
+      .vdl-btn-fixed{position:fixed!important;bottom:24px!important;right:24px!important;box-shadow:0 4px 12px rgba(0,0,0,0.25)!important}
+      .item-photos{position:relative!important}
     `;
     document.head.appendChild(style);
 
-    // Return a filesystem-safe filename component
-    function safeName(s) {
-        return (s || '').toString().trim().replace(/\s+/g, ' ').replace(/[^a-zA-Z0-9 _\-\u00C0-\u017F]/g, '').replace(/\s/g, '_').slice(0, 120) || 'unknown';
-    }
+    installSpaHooks();
 
-    // Format base filename from template and item metadata
-    function formatName(template, sellerObj, itemId, title) {
-        return template
-            .replace(/\{seller\}/gi, safeName(sellerObj.name || 'seller'))
-            .replace(/\{itemId\}/gi, safeName(itemId || 'item'))
-            .replace(/\{title\}/gi, safeName(title || 'title'));
-    }
-
-    // Extract seller name and numeric ID from page DOM
-    function extractSellerInfo() {
-        const profileNameEl = document.querySelector('[data-testid="profile-username"]');
-        const name = profileNameEl ? profileNameEl.textContent.trim() : 'Unknown';
-        let id = 'Unknown';
-        if (profileNameEl) {
-            let el = profileNameEl;
-            while (el && el !== document.body) {
-                if (el.tagName === 'A' && el.href && (/\/member(s)?\//.test(el.href))) {
-                    try {
-                        const url = new URL(el.href, location.origin);
-                        const match = url.pathname.match(/\/member(?:s)?\/(\d+)/);
-                        if (match && match[1]) {
-                            const candidate = match[1];
-                            if (/^\d{4,12}$/.test(candidate)) {
-                                id = candidate;
-                                break;
-                            }
-                        }
-                    } catch { }
-                }
-                el = el.parentElement;
-            }
-        }
-        return { name, id };
-    }
-
-    // Get item ID from the current URL
-    function extractItemIdFromUrl() {
-        const m = window.location.pathname.match(/\/items\/(\d+)/);
-        return m ? m[1] : 'item';
-    }
-
-    // Extract seller location string from DOM
-    function extractLocation() {
-        const locEl = document.querySelector('[data-testid="seller-location"]') || document.querySelector('.seller-location');
-        return locEl ? (locEl.innerText || locEl.textContent || '').trim() : 'Unknown';
-    }
-
-    // Build the info text content with item metadata
-    function extractItemDetails(sellerObj, itemId) {
-        const titleEl = document.querySelector('.details-list--main-info h1') ||
-                        document.querySelector('[data-testid="item-title"]') ||
-                        document.querySelector('h1');
-        const title = (titleEl?.innerText || '').trim() || 'No title';
-        const priceEl = document.querySelector('[data-testid="total-combined-price"]') ||
-                        document.querySelector('[data-testid="item-price"]') ||
-                        document.querySelector('.item-price');
-        const price = (priceEl?.innerText || '').trim() || 'N/A';
-        const locationText = extractLocation();
-        const url = window.location.href;
-        const descSelectors = [
-            '[itemprop="description"]',
-            '.u-text-wrap',
-            '[data-testid="item-description"]',
-            '.web_ui__Text__format'
-        ];
-        let description = '';
-        for (const sel of descSelectors) {
-            const el = document.querySelector(sel);
-            if (el) {
-                const clone = el.cloneNode(true);
-                const buttons = clone.querySelectorAll('button');
-                buttons.forEach(btn => btn.remove());
-
-                const txt = clone.innerText?.trim();
-                if (txt && txt.length >= 5) {
-                    description = txt.replace(/\r\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
-                    break;
-                }
-            }
-        }
-        if (!description) description = 'No description';
-        const sellerUrl = sellerObj && sellerObj.id && sellerObj.id !== 'Unknown' ? `${window.location.origin}/member/${sellerObj.id}` : 'Unknown';
-        return [
-            `Title: ${title}`,
-            `Price: ${price}`,
-            `Location: ${locationText}`,
-            `URL Seller: ${sellerUrl}`,
-            `URL: ${url}`,
-            ``,
-            `Description:`,
-            `${description}`,
-            ``,
-            `User Name: ${sellerObj.name}`,
-            `User ID: ${sellerObj.id}`,
-            `Item ID: ${itemId}`
-        ].join('\n');
-    }
-
-    // Extract image URLs from page scripts or DOM (avoid duplicates)
-    function extractItemPhotos() {
-        const seen = new Set();
-        const urls = [];
-        const allScripts = [...document.querySelectorAll('script')];
-        const imageRegex = /https:\/\/images\d*\.vinted\.net\/t\/[^\s"\\,]+\/f[^\/]+\/[^\s"\\,]+/g;
-        allScripts.forEach(s => {
-            const text = s.textContent;
-            if (!text || !text.includes('vinted.net')) return;
-            let match;
-            while ((match = imageRegex.exec(text)) !== null) {
-                let url = match[0].replace(/\\/g, '');
-                if (!seen.has(url)) { seen.add(url); urls.push(url); }
-            }
-        });
-        // Fallback: scan visible DOM img elements if no script-based URLs found
-        if (urls.length === 0) {
-            const domImgs = [...document.querySelectorAll('.item-photos img')]
-                .map(img => img.src).filter(Boolean);
-            domImgs.forEach(rawUrl => {
-                if (!rawUrl || !rawUrl.includes('vinted.net')) return;
-                const url = rawUrl.replace(/\\/g, '');
-                if (!seen.has(url)) { seen.add(url); urls.push(url); }
-            });
-        }
-        // Optionally drop avatar image (historical behavior)
-        if (!INCLUDE_AVATAR && urls.length > 1) urls.pop();
-        return urls;
-    }
-
-    // Convert image blob to desired format using canvas (if needed)
-    function blobToDesiredFormat(blob, format = 'jpg', quality = 0.92) {
-        return new Promise((resolve, reject) => {
-            const url = URL.createObjectURL(blob);
-            const img = new Image();
-            img.onload = () => {
-                try {
-                    const canvas = document.createElement('canvas');
-                    canvas.width = img.naturalWidth || img.width;
-                    canvas.height = img.naturalHeight || img.height;
-                    const ctx = canvas.getContext('2d');
-                    ctx.drawImage(img, 0, 0);
-                    const mime = (format === 'jpg') ? 'image/jpeg' : (format === 'png' ? 'image/png' : 'image/webp');
-                    canvas.toBlob((b) => { URL.revokeObjectURL(url); if (b) resolve(b); else reject(); }, mime, (mime === 'image/png') ? undefined : quality);
-                } catch (e) {
-                    URL.revokeObjectURL(url);
-                    reject(e);
-                }
-            };
-            img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('Image load error')); };
-            img.src = url;
-        });
-    }
-
-    // Fetch blob with retry/backoff using GM_xmlhttpRequest
-    async function fetchBlobWithRetries(url, retries = 2, timeout = 60000) {
-        for (let attempt = 0; attempt <= retries; attempt++) {
-            try {
-                const blob = await new Promise((resolve, reject) => {
-                    GM_xmlhttpRequest({
-                        method: 'GET', url, responseType: 'blob', timeout,
-                        onload: r => r.status === 200 ? resolve(r.response) : reject(new Error('Status ' + r.status)),
-                        onerror: () => reject(new Error('Network error')),
-                    });
-                });
-                return blob;
-            } catch (err) {
-                if (attempt === retries) throw err;
-                await new Promise(res => setTimeout(res, 400 * (attempt + 1)));
-            }
-        }
-    }
-
-    // Download/process all image URLs and either create ZIP or trigger individual downloads
-    async function processAndSave(urls, sellerObj, itemId, btn) {
-        const titleEl = document.querySelector('.details-list--main-info h1') ||
-                        document.querySelector('[data-testid="item-title"]') ||
-                        document.querySelector('h1');
-        const title = (titleEl?.innerText || '').trim() || '';
-        const baseName = formatName(NAMING_FORMAT, sellerObj, itemId, title);
-
-        let downloaded = 0;
-
-        if (USE_ZIP) {
-            // Create ZIP and add files (info + images)
-            const zipWriter = new zip.ZipWriter(new zip.BlobWriter('application/zip'));
-            if (CREATE_INFO_TXT) {
-                const details = extractItemDetails(sellerObj, itemId);
-                await zipWriter.add(`${baseName}.txt`, new zip.TextReader(details));
-            }
-            for (let i = 0; i < urls.length; i++) {
-                if (btn) {
-                    btn.classList.add('vdl-btn-progress');
-                    btn.innerHTML = `${VDL_SPINNER_SVG}<span>${i + 1}/${urls.length}</span>`;
-                }
-                try {
-                    const blob = await fetchBlobWithRetries(urls[i], 2, 60000);
-                    let finalBlob = blob;
-                    try {
-                        const t = (blob.type || '').toLowerCase();
-                        const desiredIndicator = (IMAGE_SAVE_FORMAT === 'jpg') ? 'jpeg' : IMAGE_SAVE_FORMAT;
-                        if (!t.includes(desiredIndicator)) {
-                            finalBlob = await blobToDesiredFormat(blob, IMAGE_SAVE_FORMAT, 0.92);
-                        }
-                    } catch (e) {
-                        finalBlob = blob;
-                    }
-                    const index = String(downloaded + 1).padStart(2, '0');
-                    const ext = (IMAGE_SAVE_FORMAT === 'jpg') ? 'jpg' : IMAGE_SAVE_FORMAT;
-                    const filename = `${baseName}_${index}.${ext}`;
-                    await zipWriter.add(filename, new zip.BlobReader(finalBlob));
-                    downloaded++;
-                } catch (err) {
-                    console.warn(`Error photo ${i + 1}`, err);
-                }
-            }
-            if (downloaded === 0) return false;
-            btn.innerHTML = `${VDL_SPINNER_SVG}<span>ZIP...</span>`;
-            const finalBlob = await zipWriter.close();
-            const link = document.createElement('a');
-            link.href = URL.createObjectURL(finalBlob);
-            link.download = `${baseName}.zip`;
-            link.click();
-            return downloaded;
-        } else {
-            // Individual downloads: optionally save info.txt first
-            if (CREATE_INFO_TXT) {
-                const details = extractItemDetails(sellerObj, itemId);
-                const infoBlob = new Blob([details], { type: 'text/plain;charset=utf-8' });
-                const infoLink = document.createElement('a');
-                infoLink.href = URL.createObjectURL(infoBlob);
-                infoLink.download = `${baseName}.txt`;
-                document.body.appendChild(infoLink);
-                infoLink.click();
-                setTimeout(() => { URL.revokeObjectURL(infoLink.href); infoLink.remove(); }, 5000);
-            }
-
-            for (let i = 0; i < urls.length; i++) {
-                if (btn) {
-                    btn.classList.add('vdl-btn-progress');
-                    btn.innerHTML = `${VDL_SPINNER_SVG}<span>${i + 1}/${urls.length}</span>`;
-                }
-                try {
-                    const blob = await fetchBlobWithRetries(urls[i], 2, 60000);
-                    let finalBlob = blob;
-                    try {
-                        const t = (blob.type || '').toLowerCase();
-                        const desiredIndicator = (IMAGE_SAVE_FORMAT === 'jpg') ? 'jpeg' : IMAGE_SAVE_FORMAT;
-                        if (!t.includes(desiredIndicator)) {
-                            finalBlob = await blobToDesiredFormat(blob, IMAGE_SAVE_FORMAT, 0.92);
-                        }
-                    } catch (e) {
-                        finalBlob = blob;
-                    }
-                    const index = String(downloaded + 1).padStart(2, '0');
-                    const ext = (IMAGE_SAVE_FORMAT === 'jpg') ? 'jpg' : IMAGE_SAVE_FORMAT;
-                    const filename = `${baseName}_${index}.${ext}`;
-                    const urlObj = URL.createObjectURL(finalBlob);
-                    const a = document.createElement('a');
-                    a.href = urlObj;
-                    a.download = filename;
-                    document.body.appendChild(a);
-                    a.click();
-                    setTimeout(() => { URL.revokeObjectURL(urlObj); a.remove(); }, 5000);
-                    downloaded++;
-                } catch (err) {
-                    console.warn(`Error photo ${i + 1}`, err);
-                }
-            }
-            return downloaded;
-        }
-    }
-
-    // Initialize and add the floating download button on item pages
-    function initItemPage() {
-        if (document.getElementById('vdl-item-btn')) return;
-        const container = document.querySelector('.item-photos');
-        if (!container) return;
-
-        const btn = document.createElement('button');
-        btn.id = 'vdl-item-btn';
-        btn.className = 'vdl-btn vdl-btn-float';
-        btn.style.setProperty('border', '2px solid #63b3be', 'important');
-        btn.innerHTML = VDL_ICON_IMG;
-
-        // Button click handler: extract images and start download flow
-        btn.onclick = async () => {
-            btn.disabled = true;
-            const urls = extractItemPhotos();
-            if (!urls || urls.length === 0) {
-                alert('No images found');
-                btn.disabled = false;
-                btn.innerHTML = VDL_ICON_IMG;
-                return;
-            }
-            const sellerObj = extractSellerInfo();
-            const itemId = extractItemIdFromUrl();
-            const count = await processAndSave(urls, sellerObj, itemId, btn);
-            if (count) {
-                btn.classList.add('vdl-btn-progress');
-                btn.innerHTML = `${VDL_TICK_SVG}<span>Done! (${count})</span>`;
-            } else {
-                btn.innerHTML = VDL_ICON_IMG;
-            }
-            setTimeout(() => {
-                btn.innerHTML = VDL_ICON_IMG;
-                btn.classList.remove('vdl-btn-progress');
-                btn.disabled = false;
-            }, DONE_TIMEOUT);
-        };
-        container.appendChild(btn);
-    }
-
-    // Route logic to determine when to init item UI
-    function route() {
-        if (/\/items\/\d+/.test(window.location.pathname)) initItemPage();
-    }
-
-    // Observe DOM mutations to handle SPA navigation and dynamic content
-    const observer = new MutationObserver(() => route());
+    let routeTimer = null;
+    const observer = new MutationObserver(() => {
+      if (routeTimer) return;
+      routeTimer = setTimeout(() => {
+        routeTimer = null;
+        route();
+      }, 150);
+    });
     observer.observe(document.body, { childList: true, subtree: true });
     route();
-})();
+  }
+
+  if (typeof window !== 'undefined' && typeof document !== 'undefined' && document.head && document.body) {
+    bootstrapBrowserUi();
+  }
+
+  // Export pure helpers when loaded in Node.js for unit testing
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = {
+      decodeEscapedUrl,
+      isVintedCdnImageUrl,
+      extractImageToken,
+      getResolutionScore,
+      selectBestPhotoUrl,
+      mergePhotoCandidates,
+      sanitizeFilename,
+      formatName,
+      sniffImageMime,
+      mimeToExtension,
+      extractFlightTextChunks,
+      extractBalancedJsonObject,
+      parseItemFromFlightChunks,
+      parseItemFromNextData,
+      fetchItemFromWardrobeApi,
+      extractFromJsonLd,
+      parseSrcsetUrls,
+      extractFromDom,
+      extractItemPayload,
+      buildInfoTxt,
+      extractItemIdFromUrl,
+    };
+  }
+})(typeof globalThis !== 'undefined' ? globalThis : this);
