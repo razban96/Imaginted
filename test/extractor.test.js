@@ -612,3 +612,225 @@ test('9. Minimal listing with zero custom attributes produces clean txt with no 
 
   assert.equal(txt, expected);
 });
+
+test('10. Real 2026 Vinted two-.details-list__item-value DOM rows extract Condition, ISBN, Language, and Uploaded accurately', async () => {
+  const itemId = '9792484247';
+
+  function makeVintedTwoValueRow(testId, itemprop, labelText, valueText, extraSubEl = null) {
+    const labelDiv = createMockElement({
+      tagName: 'DIV',
+      textContent: labelText,
+      attrs: { class: 'details-list__item-value' },
+    });
+    const valueDiv = createMockElement({
+      tagName: 'DIV',
+      textContent: valueText,
+      attrs: { class: 'details-list__item-value', itemprop },
+    });
+    const row = createMockElement({
+      tagName: 'DIV',
+      attrs: { 'data-testid': testId, class: 'details-list__item u-flexbox' },
+      children: [labelDiv, valueDiv],
+      selectorMap: {
+        // Exact browser querySelector behavior: first .details-list__item-value is labelDiv!
+        '.details-list__item-value': labelDiv,
+        [`[itemprop="${itemprop}"]`]: valueDiv,
+      },
+      querySelectorAll(sel) {
+        if (sel === '.details-list__item-value') return [labelDiv, valueDiv];
+        if (sel === '[itemprop]') return [valueDiv];
+        return [];
+      },
+    });
+    return extraSubEl ? [row, extraSubEl] : [row];
+  }
+
+  const faqBtn = createMockElement({
+    tagName: 'BUTTON',
+    textContent: '',
+    attrs: { 'data-testid': 'item-attributes-status-faq-link' },
+  });
+  const isbnLink = createMockElement({
+    tagName: 'A',
+    textContent: '9786065390171',
+    attrs: { 'data-testid': 'item-attributes-isbn_nav-link', itemprop: 'url' },
+  });
+
+  const domRowsAndSubEls = [
+    ...makeVintedTwoValueRow('item-attributes-status', 'status', 'Condition', 'Very good', faqBtn),
+    ...makeVintedTwoValueRow('item-attributes-language_book', 'language_book', 'Language', 'Romanian'),
+    ...makeVintedTwoValueRow('item-attributes-isbn_nav', 'isbn_nav', 'ISBN', '9786065390171', isbnLink),
+    ...makeVintedTwoValueRow('item-attributes-upload_date', 'upload_date', 'Uploaded', '3 months ago'),
+  ];
+
+  const doc = createMockDocument({
+    selectorAllMap: {
+      '[data-testid^="item-attributes-"]': domRowsAndSubEls,
+    },
+  });
+
+  const win = { location: { origin: 'https://www.vinted.ro', pathname: `/items/${itemId}` } };
+  const data = await Imaginted.extractItemPayload({ doc, win, itemId, includeAvatar: false });
+  const txt = Imaginted.buildInfoTxt(data, `https://www.vinted.ro/items/${itemId}`);
+
+  assert.equal(data.condition, 'Very good');
+  assert.doesNotMatch(txt, /^Condition: Condition$/m);
+  assert.match(txt, /^Condition: Very good$/m);
+  assert.match(txt, /^Language: Romanian$/m);
+  assert.match(txt, /^ISBN: 9786065390171$/m);
+  assert.match(txt, /^Uploaded: 3 months ago$/m);
+  assert.equal(txt.includes('Language Book:'), false);
+  assert.equal(txt.includes('Isbn Nav:'), false);
+});
+
+test('11. Real 2026 Vinted RSC Flight item_id plugins extract attributes, description, price, breadcrumbs, and user', () => {
+  const itemId = '9792484247';
+
+  const chunk164 = `164:${JSON.stringify([
+    '$',
+    '$L166',
+    null,
+    {
+      value: {
+        id: itemId,
+        seller_id: '229118734',
+        title: 'Cărți Disney Clasic',
+        photos: [
+          {
+            url: 'https://images1.vinted.net/t/04_01b89_xe/f800/a7a98b34.webp?s=sig1',
+          },
+        ],
+      },
+    },
+  ])}\n`;
+
+  const chunk94 = `94:${JSON.stringify([
+    '$',
+    '$L163',
+    null,
+    {
+      plugins: [
+        {
+          name: 'attributes',
+          section: 'sidebar',
+          type: 'attributes',
+          data: {
+            item_id: itemId,
+            section_title: 'Details',
+            attributes: [
+              { code: 'status', data: { id: 50, title: 'Condition', value: 'Very good' }, type: 'faq' },
+              { code: 'language_book', data: { title: 'Language', value: 'Romanian' }, type: 'text' },
+              {
+                code: 'isbn_nav',
+                data: {
+                  id: '0',
+                  title: 'ISBN',
+                  url: '/catalog?search_start_type=item_page_isbn&search_text=9786065390171',
+                  value: '9786065390171',
+                },
+                type: 'navigational',
+              },
+              { code: 'upload_date', data: { title: 'Uploaded', value: '3 months ago' }, type: 'text' },
+            ],
+          },
+        },
+        {
+          name: 'description',
+          section: 'sidebar',
+          type: 'description',
+          data: {
+            item_id: itemId,
+            description: 'Două volume de colecție',
+          },
+        },
+        {
+          name: 'make_offer',
+          section: 'sidebar',
+          type: 'make_offer',
+          data: {
+            item_id: itemId,
+            price: { amount: '45', currency_code: 'RON' },
+            seller_id: '229118734',
+            title: 'Cărți Disney Clasic',
+          },
+        },
+        {
+          name: 'user_info_header',
+          section: 'sidebar',
+          type: 'user_info_header',
+          data: {
+            item_id: itemId,
+            name: 'razban96',
+            seller_id: '229118734',
+            photo: {
+              url: 'https://images1.vinted.net/t/02_av/f800/46e13021.webp?s=avsig',
+            },
+            user_info: [
+              { icon: 'Pin16', key: 'location', text: 'Cluj-Napoca, Romania' },
+              { icon: 'Clock16', key: 'last-logged-in', text: 'Last seen 29 min ago' },
+            ],
+          },
+        },
+      ],
+    },
+  ])}\n`;
+
+  const chunk88 = `88:${JSON.stringify([
+    '$',
+    '$L156',
+    null,
+    {
+      data: {
+        name: 'breadcrumbs',
+        section: 'content',
+        type: 'breadcrumbs',
+        data: {
+          item_id: itemId,
+          breadcrumbs: [
+            { title: 'Home', url: '/' },
+            { title: 'Books & Media', url: '/catalog/2309' },
+            { title: 'Books', url: '/catalog/2310' },
+            { title: 'Kids & young adults', url: '/catalog/2318' },
+            { title: 'Kids', url: '/catalog/2364' },
+          ],
+        },
+      },
+    },
+  ])}\n`;
+
+  const chunkItemDto = `165:${JSON.stringify([
+    '$',
+    '$L169',
+    null,
+    {
+      item: {
+        id: itemId,
+        brand_dto: {
+          id: '1',
+          is_favourite: false,
+          path: '/brand/1-emptybrand',
+          slug: 'emptybrand',
+          title: '',
+        },
+        price: { amount: '45', currency_code: 'RON' },
+      },
+    },
+  ])}\n`;
+
+  const parsed = Imaginted.parseItemFromFlightChunks([chunk164, chunk94, chunk88, chunkItemDto], itemId);
+  assert.ok(parsed);
+  assert.equal(parsed.brand, null);
+  assert.equal(parsed.price, '45 RON');
+  assert.equal(parsed.condition, 'Very good');
+  assert.equal(parsed.description, 'Două volume de colecție');
+  assert.equal(parsed.category, 'Books & Media > Books > Kids & young adults > Kids');
+  assert.equal(parsed.location, 'Cluj-Napoca, Romania');
+  assert.equal(parsed.user.name, 'razban96');
+  assert.equal(parsed.user.id, '229118734');
+  assert.equal(parsed.photos.length, 1);
+
+  const attrMap = Object.fromEntries(parsed.attributes.map((a) => [a.key, a.value]));
+  assert.equal(attrMap.Language, 'Romanian');
+  assert.equal(attrMap.ISBN, '9786065390171');
+  assert.equal(attrMap.Uploaded, '3 months ago');
+});
